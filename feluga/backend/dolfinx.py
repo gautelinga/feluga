@@ -1797,15 +1797,24 @@ class TimeSeriesFile:
     """A field's time series, `write(function, t)` and `close()`: XDMF in the layout
     dolfin's TimeSeriesFile (feluga.xdmf.XDMFFile2) writes, word for word
     (feluga.dolfinx.xdmf.XDMFSeries): a P2 field keeps its midside nodes, the mesh is
-    stored once, and both backends' series read, merge and continue alike."""
+    stored once, and both backends' series read, merge and continue alike. A field of
+    degree 3 and up goes to a VTKHDF file beside it instead, `path` with the suffix
+    `.vtkhdf` (feluga.vtkhdf, as on dolfin); `path` is the file written once the first
+    step is."""
 
     def __init__(self, comm, path):
         from feluga.dolfinx.xdmf import XDMFSeries
-        self.path = path
-        self._series = XDMFSeries(comm, path)
+        from feluga.vtkhdf import TimeSeries
+        self._series = TimeSeries(comm, path, lambda: XDMFSeries(comm, path),
+                                  lambda f: f.function_space.ufl_element().embedded_superdegree)
+
+    @property
+    def path(self):
+        return self._series.path
 
     def write(self, obj, t):
-        self._series.write(sync(obj), float(t))
+        fields = tuple(sync(f) for f in obj) if isinstance(obj, (tuple, list)) else sync(obj)
+        self._series.write(fields, float(t))
 
     def close(self):
         self._series.close()
@@ -1871,7 +1880,13 @@ def read_vector_function_h5(path, name, components):
 
 def read_series_step(path, name, counter, u):
     """Step `counter` of field `name` of an XDMF time series (feluga.xdmf.XDMFFile2's
-    layout, either backend's) into u (feluga.dolfinx.xdmf_read.read_nodal)."""
+    layout, either backend's) into u (feluga.dolfinx.xdmf_read.read_nodal); a `.vtkhdf`
+    path is a VTKHDF series (feluga.dolfinx.vtkhdf.read_dolfinx: u of the file's
+    degree)."""
+    if str(path).endswith(".vtkhdf"):
+        from feluga.dolfinx.vtkhdf import read_dolfinx
+        read_dolfinx(path, name, counter, u)
+        return u.restrict()
     from feluga.dolfinx.xdmf_read import read_nodal
     read_nodal(path, name, counter, u)
     return u.restrict()

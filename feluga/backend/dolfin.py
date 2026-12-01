@@ -462,14 +462,20 @@ def weighted_gradient_matrix(V, S, i):
 
 
 def TimeSeriesFile(comm, path):
-    """A field's time series, `write(function, t)` and `close()`: XDMF that keeps the
-    midside nodes of a P2 field, compressed (feluga.xdmf.XDMFFile2), written
-    incrementally."""
-    from feluga.xdmf import XDMFFile2
-    f = XDMFFile2(comm, path)
-    f.parameters["rewrite_function_mesh"] = False
-    f.parameters["flush_output"] = True
-    return f
+    """A field's time series, `write(function, t)` and `close()`, written incrementally:
+    XDMF that keeps the midside nodes of a P2 field, compressed (feluga.xdmf.XDMFFile2);
+    a field of degree 3 and up goes to a VTKHDF file beside it instead, `path` with the
+    suffix `.vtkhdf` (feluga.vtkhdf: XDMF has no cubic cells). The returned object's
+    `path` is the file written once the first step is."""
+    from feluga.vtkhdf import TimeSeries
+
+    def xdmf():
+        from feluga.xdmf import XDMFFile2
+        f = XDMFFile2(comm, path)
+        f.parameters["rewrite_function_mesh"] = False
+        f.parameters["flush_output"] = True
+        return f
+    return TimeSeries(comm, path, xdmf, lambda f: f.function_space().ufl_element().degree())
 
 
 def _into_components(components, read):
@@ -492,7 +498,11 @@ def read_vector_function_h5(path, name, components):
 
 def read_series_step(path, name, counter, u):
     """Step `counter` of field `name` of an XDMF time series (feluga.xdmf.XDMFFile2's
-    layout, written by either backend) into u."""
+    layout, written by either backend) into u; a `.vtkhdf` path is a VTKHDF series
+    (feluga.vtkhdf.read_dolfin: u of the file's degree)."""
+    if str(path).endswith(".vtkhdf"):
+        from feluga.vtkhdf import read_dolfin
+        return read_dolfin(path, name, counter, u)
     from feluga.xdmf import XDMFFile2
     with XDMFFile2(u.function_space().mesh().mpi_comm(), path) as xdmf:
         xdmf.read_checkpoint(u, name, counter)

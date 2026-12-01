@@ -128,6 +128,7 @@ Each module's docstring has the details, the trade-offs and the measurements.
 |---|---|
 | `xdmf` | `XDMFFile2` (P2 kept, several fields on one grid); `grids` and `parse_xdmf` to find a series' arrays; `merge_series` to join a run and its restarts |
 | `xdmfread` | read compressed datasets fast, inflating chunks on a thread pool |
+| `vtkhdf` | Lagrange fields of degree 3 and up as VTKHDF series (`VTKHDFSeries`; XDMF has no cubic cells): nodes are the dofs, read back exactly (`read_dolfin`, `read_nodes`), ParaView shows the polynomial; the backends' `TimeSeriesFile` picks it for such fields |
 | `compress` | compressed datasets, the default everywhere |
 | `hdf5_rows` | rows of datasets read, written and exchanged between ranks, no rank holding the whole |
 | `dolfin_layout` | a Mesh or Function in the layout `dolfin.HDF5File` uses, compressed |
@@ -200,6 +201,7 @@ What `backend.dolfinx` is built on; useful directly when writing plain DOLFINx c
 | `dolfinx.mixed` | a mixed Function's components through their collapsed spaces |
 | `dolfinx.checkpoint`, `dolfinx.mesh` | Functions and meshes in dolfin's HDF5 layout, each backend reading the other's |
 | `dolfinx.xdmf`, `dolfinx.xdmf_read` | XDMF series in `XDMFFile2`'s layout, written and read |
+| `dolfinx.vtkhdf` | `feluga.vtkhdf` series on DOLFINx: its warped (GLL) spaces carried onto equispaced ones exactly, both backends reading either's files |
 | `dolfinx.refine` | periodic Plaza refinement on DOLFINx |
 | `dolfinx.expression` | dolfin's C++ `Expression` for DOLFINx |
 | `dolfinx.boundary_markers`, `dolfinx.cells` | facet markers as on dolfin; a space's cells and dofs in dolfin's order |

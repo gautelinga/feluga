@@ -1675,8 +1675,10 @@ def _check_functions(functions):
             raise Unsupported('{} is not a Lagrange element; use dolfin.XDMFFile'
                               .format(element.family()))
         if element.degree() not in (1, 2):
-            raise Unsupported('degree {} is not something this writes; use '
-                              'dolfin.XDMFFile'.format(element.degree()))
+            raise Unsupported('degree {} is not something this writes (XDMF has no cubic '
+                              'cells): feluga.vtkhdf.VTKHDFSeries writes degree 3 and up '
+                              'exactly, dolfin.XDMFFile its vertex values'
+                              .format(element.degree()))
     degree = max(V.ufl_element().degree() for V in spaces)
     cellname = mesh.ufl_cell().cellname()
     if cellname not in ('interval', 'triangle', 'tetrahedron'):

@@ -152,6 +152,26 @@ def test_dolfin_series_three_ranks(tmp_path):
     _dolfin(tmp_path, 3)
     res = _run("read-dolfin", tmp_path, 2, tmp_path / "dolfin2.json")
     assert max(res["d_" + n] for n in ("ps3", "s3", "v3", "s4", "t3")) < 1e-12, res
+    _small_values_agree(tmp_path / "d_v3.vtkhdf", "v3")
+
+
+def _small_values_agree(path, name):
+    """The values every rank agrees on (counts, Steps), written by rank zero alone, match
+    the datasets the ranks wrote together."""
+    import h5py
+    from tests.vtkhdf_worker import TIMES
+    with h5py.File(path, "r") as h5:
+        g = h5["VTKHDF"]
+        n = len(g["Points"])
+        assert list(g["NumberOfPoints"][:]) == [n]
+        assert list(g["NumberOfCells"][:]) == [len(g["Types"])]
+        assert list(g["NumberOfConnectivityIds"][:]) == [len(g["Connectivity"])]
+        s = g["Steps"]
+        assert s.attrs["NSteps"] == len(TIMES)
+        assert list(s["Values"][:]) == list(TIMES)
+        assert list(s["NumberOfParts"][:]) == [1] * len(TIMES)
+        assert list(s["PointDataOffsets/" + name][:]) == [k * n for k in range(len(TIMES))]
+        assert len(g["PointData/" + name]) == n * len(TIMES)
 
 
 @pytest.mark.dolfin

@@ -214,13 +214,25 @@ class VTKHDFFile:
         return write_rows(self._file(), name, rows, np.ascontiguousarray(values), int(n),
                           self.comm, plans=plans, append=append)
 
+    def _first(self):
+        """Whether this rank writes the values every rank agrees on: rank zero alone. Under
+        MPI-IO every rank holding the file creates and resizes a dataset (collective), but
+        one writes its values: the same bytes from several ranks are written as many times,
+        and on NFS each such write takes a byte-range lock the others wait on (ROMIO), a
+        wait that may never end."""
+        return self.comm is None or self.comm.Get_rank() == 0
+
     def _small(self, name, array):
-        """A small dataset every rank holding the file writes whole (they agree on it)."""
+        """A small dataset every rank holding the file creates, rank zero writing it (they
+        agree on it)."""
         h5 = self._file()
         if h5 is not None:
             if name in h5:
                 del h5[name]
-            h5.create_dataset(name, data=np.asarray(array))
+            a = np.asarray(array)
+            d = h5.create_dataset(name, shape=a.shape, dtype=a.dtype)
+            if self._first():
+                d[...] = a
 
     def write_mesh(self, L):
         """The grid: points, cells and the counts. Collective."""
@@ -244,8 +256,8 @@ class VTKHDFFile:
         self._layout = L
 
     def _grow(self, name, value, dtype):
-        """One more entry at the end of a small growable dataset of `Steps`, every rank
-        holding the file writing it alike."""
+        """One more entry at the end of a small growable dataset of `Steps`: every rank
+        holding the file resizes it, rank zero writes the entry."""
         h5 = self._file()
         if h5 is None:
             return
@@ -253,7 +265,8 @@ class VTKHDFFile:
             h5.create_dataset(name, shape=(0,), dtype=dtype, maxshape=(None,), chunks=(1024,))
         d = h5[name]
         d.resize(d.shape[0] + 1, axis=0)
-        d[-1] = value
+        if self._first():
+            d[-1] = value
 
     def write_step(self, L, fields, t):
         """A step at time t: `fields` {name: values}, the same names every step. Each

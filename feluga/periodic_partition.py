@@ -297,6 +297,8 @@ _CODE = r"""
 #include <dolfin/mesh/Mesh.h>
 #include <dolfin/mesh/LocalMeshData.h>
 #include <dolfin/mesh/MeshPartitioning.h>
+#include <dolfin/mesh/MeshOrdering.h>
+#include <pybind11/numpy.h>
 #include <dolfin/mesh/CellType.h>
 #include <stdexcept>
 namespace py = pybind11;
@@ -356,11 +358,24 @@ void build(Mesh& out, const LocalMeshData& data)
   MeshPartitioning::build_distributed_mesh(out, data, "none");
 }
 
+// The local vertices `local` given the global ids `global`, then every cell's entities
+// ordered by them again, as dolfin orders a mesh it builds (MeshOrdering): `Mesh::order`
+// does nothing on a mesh it once ordered.
+void reorder(Mesh& mesh, py::array_t<std::int64_t> local, py::array_t<std::int64_t> global)
+{
+  auto l = local.unchecked<1>();
+  auto g = global.unchecked<1>();
+  for (py::ssize_t i = 0; i < l.shape(0); ++i)
+    mesh.topology().set_global_index(0, l(i), g(i));
+  MeshOrdering::order(mesh);
+}
+
 PYBIND11_MODULE(SIGNATURE, m)
 {
   py::class_<LocalMeshData, std::shared_ptr<LocalMeshData>>(m, "LocalMeshData");
   m.def("local_data", &local_data);
   m.def("build", &build);
+  m.def("reorder", &reorder);
 }
 """
 
@@ -433,6 +448,80 @@ def rebuild(mesh, partition):
     to `partition`'s rank (`Rebuild`). Any rank-local map onto `mesh` -- a parent-cell
     chain -- does not survive it; global ids do (`carry_by_id`). Collective."""
     return Rebuild(mesh, partition).build()
+
+
+def seam_relabel(mesh, periodic, comm, tol=None):
+    """The vertices' new global ids that make every pair of identified periodic faces
+    number their vertices in one order, as a function of the old ids; None when the
+    numbering already does.
+
+    dolfin's periodic dofmap gives a slave entity its master's dofs, but lays the dofs
+    inside an edge out by the edge's own vertex order, which is by global vertex id: where
+    a face edge and its image order their ends oppositely, the edge's interior dofs are
+    paired swapped. Degree 1 and 2 have at most one dof an edge and cannot tell; from
+    degree 3 on (two an edge) the field is wrong along every such edge, and most edges of
+    an unstructured mesh's face are. Here the vertices on any periodic face (either side)
+    take the ids they already hold, handed out again in the order of their positions
+    with every periodic coordinate taken to the lower face: a vertex and its images share
+    that position, so any two face vertices and their images come in one order, on every
+    face. The other vertices keep theirs. `periodic` gives the identified axes; the box is
+    the coordinates' extent; `tol` as `check_pairing`'s. Collective: the face vertices'
+    ids and positions are gathered on every rank, about n^((d-1)/d) of a mesh's n."""
+    from feluga.hdf5_rows import extent
+    x = np.asarray(mesh.coordinates(), float)
+    gdim = x.shape[1]
+    axes = [a for a in range(gdim) if a < len(periodic) and periodic[a]]
+    if not axes:
+        return None
+    lo, hi = extent(x, comm, gdim)
+    tol = _face_tol(np.max(hi - lo), tol)
+    gv = np.asarray(mesh.topology().global_indices(0), dtype=np.int64)
+    w = x.copy()
+    on = np.zeros(len(x), bool)
+    for a in axes:
+        low, up = np.abs(x[:, a] - lo[a]) <= tol, np.abs(x[:, a] - hi[a]) <= tol
+        on |= low | up
+        w[:, a] = np.where(low | up, lo[a], w[:, a])
+    key = np.round((w[on] - lo) / tol).astype(np.int64)
+    rows = np.concatenate([gv[on, None], key], 1)
+    rows = np.concatenate(comm.allgather(rows)) if comm.Get_size() > 1 else rows
+    rows = unique_rows(rows)
+    # by position (the first coordinate varying slowest), then id: a vertex and its
+    # images are adjacent, in id order
+    order = np.lexsort(np.concatenate([rows[:, :1], rows[:, :0:-1]], 1).T)
+    old = np.sort(rows[:, 0])
+    new_of = rows[order, 0]
+    if np.array_equal(old, new_of):
+        return None
+    perm = np.argsort(new_of)       # new_of[perm] is sorted: old id new_of[perm[i]] -> old[i]
+
+    def relabel(ids):
+        ids = np.asarray(ids, dtype=np.int64)
+        out = ids.copy()
+        i = np.searchsorted(new_of[perm], ids)
+        hit = (i < len(perm)) & (new_of[perm][np.minimum(i, len(perm) - 1)] == ids)
+        out[hit] = old[perm[i[hit]]]
+        return out
+    return relabel
+
+
+def seam_ordered(mesh, periodic, comm=None, tol=None, log=None):
+    """`mesh`, its vertices renumbered in place (`seam_relabel`) so that dolfin's periodic
+    dofmap pairs the dofs inside every face edge right, at any degree: the face vertices
+    take their new global ids and every cell orders its entities by them again
+    (dolfin's MeshOrdering), before any space is built on it. Unchanged when its
+    numbering already does. Collective."""
+    comm = mesh.mpi_comm() if comm is None else comm
+    relabel = seam_relabel(mesh, periodic, comm, tol)
+    if relabel is None:
+        return mesh
+    gv = np.asarray(mesh.topology().global_indices(0), dtype=np.int64)
+    new = relabel(gv)
+    local = np.flatnonzero(new != gv).astype(np.int64)
+    _cpp(comm).reorder(mesh, local, new[local])
+    if log is not None:
+        log('mesh: periodic face vertices renumbered in one order on every face')
+    return mesh
 
 
 def dual_graph_of(cells, comm):
@@ -1083,32 +1172,37 @@ def check_pairing(W, L, periodic, comm, tol=None, lower=None):
 
 def check_space_pairing(V, L, periodic, comm, what='the space', exempt=None, lower=None,
                         tol=None):
-    """`check_pairing` for a Lagrange space of degree 1 or 2, scalar or vector (its first
-    component stands for the rest: the components share one dofmap layout), or a mixed
-    space of such, each of its components checked (Taylor-Hood as [P2, P2, P2, P1] or
-    [P2^3, P1]: the velocity's first component and the pressure).
+    """`check_pairing` for a Lagrange space, scalar or vector (its first component stands
+    for the rest: the components share one dofmap layout), or a mixed space of such, each
+    of its components checked (Taylor-Hood as [P2, P2, P2, P1] or [P2^3, P1]: the
+    velocity's first component and the pressure). Degree 1 and 2 at vertices and edge
+    midpoints; from degree 3 on at every node of the cells touching a face, where the
+    element puts it (its dofs inside an edge are where dolfin can pair them swapped:
+    `seam_relabel`).
 
     `exempt`, an (m, 3) array of this rank's node positions, is the cut exception: a class of identified face nodes may hold more than one dof when
     every node in it is exempt -- on a cut mesh's inlet or outlet, where the node the
     constraint maps them to is not in the mesh (a corner line's (L, L) and (L, 0) both
     map to (0, 0)), so dolfin leaves each its own dof."""
     tdim = V.mesh().topology().dim()
-    dofmaps = [(dm, _nodes_a_cell(tdim, degree)) for dm, degree in _component_dofmaps(V)]
-    _check(V.mesh(), dofmaps, L, periodic, comm, what, exempt, tol=tol, lower=lower)
+    low, high = [], []
+    for dm, degree, element in _component_dofmaps(V):
+        if degree <= 2:
+            low.append((dm, _nodes_a_cell(tdim, degree)))
+        else:
+            high.append((dm, element))
+    _check(V.mesh(), low, L, periodic, comm, what, exempt, tol=tol, lower=lower, high=high)
 
 
 def _component_dofmaps(V):
-    """(dofmap, degree) of each Lagrange component V's pairing is checked on: a scalar
-    space's own, a vector space's first component's, a mixed space's components' (each by
-    the same rule). Raises for a degree other than 1 or 2."""
+    """(dofmap, degree, element) of each Lagrange component V's pairing is checked on: a
+    scalar space's own, a vector space's first component's, a mixed space's components'
+    (each by the same rule)."""
     element = V.ufl_element()
     if element.family() == 'Mixed':
         return [d for i in range(V.num_sub_spaces()) for d in _component_dofmaps(V.sub(i))]
-    degree = element.degree()
-    if degree not in (1, 2):
-        raise ValueError('check_space_pairing handles Lagrange degree 1 or 2, not {}'
-                         .format(degree))
-    return [(V.sub(0).dofmap() if V.num_sub_spaces() else V.dofmap(), degree)]
+    W = V.sub(0) if V.num_sub_spaces() else V
+    return [(W.dofmap(), element.degree(), W.element())]
 
 
 def _pad3(x):
@@ -1117,10 +1211,12 @@ def _pad3(x):
     return np.hstack([x, np.zeros((len(x), 3 - x.shape[1]))])
 
 
-def _check(mesh, dofmaps, L, periodic, comm, what, exempt=None, tol=None, lower=None):
-    """Every face node, in every (dofmap, nodes a cell) given, one dof per periodic class.
-    Triangle and tetrahedron meshes; the box runs from `lower` (default the origin) to
-    `L`."""
+def _check(mesh, dofmaps, L, periodic, comm, what, exempt=None, tol=None, lower=None,
+           high=()):
+    """Every face node, in every (dofmap, nodes a cell) given (degree 1 or 2) and every
+    (dofmap, element) in `high` (any degree, its nodes where the element puts them), one
+    dof per periodic class. Triangle and tetrahedron meshes; the box runs from `lower`
+    (default the origin) to `L`."""
     from feluga.periodic import cell_dofs, on_planes
     x = _pad3(mesh.coordinates())
     nv = mesh.topology().dim() + 1
@@ -1153,13 +1249,32 @@ def _check(mesh, dofmaps, L, periodic, comm, what, exempt=None, tol=None, lower=
     dofs = np.stack(dofs, 1) if dofs else np.zeros((len(pos), 0), np.int64)
     if exempt is not None:
         exempt = _pad3(exempt)
-    split = _split_classes(comm, pos, dofs, L, axes, tol, exempt, lower=lo)
+    split = _split_classes(comm, pos, dofs, L, axes, tol, exempt, lower=lo) if dofmaps else 0
+    for dm, element in high:
+        # every node of every touching cell, where the element puts it: its nodes'
+        # barycentric coordinates in the cells' local vertex order, which are the same in
+        # every cell, read off the first one
+        l2g = np.asarray(dm.tabulate_local_to_global_dofs(), dtype=np.int64)
+        n = element.space_dimension()
+        cd = cell_dofs(dm, touching, n, comm)
+        hx = np.zeros((0, n, 3))
+        if len(touching):
+            import dolfin as df
+            xn = _pad3(element.tabulate_dof_coordinates(df.Cell(mesh, int(touching[0]))))
+            b = np.linalg.lstsq(np.c_[xv[0], np.ones(nv)].T, np.c_[xn, np.ones(n)].T,
+                                rcond=None)[0].T          # (n, nv): xn = b @ xv[0]
+            hx = np.einsum("nv,cvd->cnd", b, xv)
+        hface = on_planes(hx.reshape(-1, 3), lo, L, axes, tol).reshape(hx.shape[:2])
+        split += _split_classes(comm, hx[hface], l2g[cd][hface][:, None], L, axes, tol,
+                                exempt, lower=lo)
     if split:
         raise PairingError(
             'the periodic constraint left {} face node classes of {} with more than one '
-            "dof: dolfin's parallel periodic dofmap broke the pairing on this partition "
-            '(feluga.periodic_partition). The solve would be wrong at those nodes; it '
-            'is refused.'.format(split, what))
+            "dof: dolfin's periodic dofmap broke the pairing, on this partition (degree 1 "
+            'or 2 under MPI) or along face edges whose ends the two faces number in '
+            'opposite orders (degree 3 and up: read the mesh with feluga.backend.dolfin.'
+            'read_mesh_file, or `seam_ordered`). The solve would be wrong at those nodes; '
+            'it is refused.'.format(split, what))
 
 
 def _keys(pos, tol):

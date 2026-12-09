@@ -394,16 +394,20 @@ def read_mesh_file(fname, periodic=None, tol=None):
     in blocks and partitioned by feluga.periodic_partition, so that no process holds
     a vertex of a periodic face without knowing that it is periodic (dolfin's periodic
     dofmap would give that vertex a wrong dof); `tol`, how near a face a vertex is on it
-    (absolute; default feluga.box.FACE_TOL), as the PeriodicBox's. Without `periodic`,
-    dolfin reads the mesh and `repair_partition` can fix the partition afterwards.
+    (absolute; default feluga.box.FACE_TOL), as the PeriodicBox's. With `periodic`, on
+    any number of processes, the periodic faces' vertices are then numbered in one order
+    on every face (`seam_ordered`), so that the dofs inside a face edge pair right at any
+    degree. Without `periodic`, dolfin reads the mesh and `repair_partition` can fix the
+    partition afterwards.
     """
     comm = MPI.comm_world
-    if periodic is not None and comm.size > 1:
+    if periodic is not None:
         from feluga.box import FACE_TOL
-        from feluga.periodic_partition import read_mesh
+        from feluga.periodic_partition import read_mesh, seam_ordered
+        tol = FACE_TOL if tol is None else tol
         # L=None: the upper faces are at the largest coordinates, all the partition needs.
-        return read_mesh(fname, None, periodic, comm, log=_root_print(comm),
-                         tol=FACE_TOL if tol is None else tol)
+        mesh = read_mesh(fname, None, periodic, comm, log=_root_print(comm), tol=tol)
+        return seam_ordered(mesh, periodic, comm, tol=tol, log=_root_print(comm))
     mesh = Mesh()
     if fname.endswith(".xdmf"):
         from dolfin import XDMFFile
@@ -439,14 +443,15 @@ def repair_partition(mesh, box, log=None):
 def check_periodic_pairing(box, spaces):
     """Raise feluga.periodic_partition.PairingError if dolfin's periodic dofmap gave
     a node on a periodic face of `box` (a PeriodicBox) a dof of its own instead of its
-    partner's, in any of `spaces` of degree 1 or 2. Collective."""
-    mesh = spaces[0].mesh()
-    comm = mesh.mpi_comm()
-    if comm.size == 1 or not hasattr(box, "upper"):
+    partner's, in any of `spaces`. Degree 1 and 2 only under MPI (the partition's defect,
+    feluga.periodic_partition); from degree 3 on serially too, where an edge's dofs can
+    be paired swapped on any number of ranks (`seam_relabel`). Collective."""
+    if not hasattr(box, "upper"):
         return
+    comm = spaces[0].mesh().mpi_comm()
     from feluga.periodic_partition import check_space_pairing
     for V in spaces:
-        if V.ufl_element().degree() <= 2:
+        if comm.size > 1 or V.ufl_element().degree() >= 3:
             check_space_pairing(V, box.upper, box.periodic, comm, what=str(V.ufl_element()),
                                 lower=box.lower, tol=getattr(box, "tol", None))
 

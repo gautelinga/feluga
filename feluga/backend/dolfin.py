@@ -102,7 +102,12 @@ class XDMFFile(XDMFFile2):
 
 
 def set_default_mesh(mesh):
-    """Nothing: dolfin's Constants and Expressions belong to no mesh."""
+    """dolfin's Constants and Expressions belong to no mesh; the mesh's communicator is
+    recorded for collect_garbage (feluga.garbage.register): the PETSc objects Python
+    derives from dolfin's (a matrix's diagonal or copy, a vector's copy) are on it, not
+    on COMM_WORLD, and petsc4py would keep every one dropped."""
+    from feluga.garbage import register
+    register(mesh.mpi_comm())
 
 
 def constant_on(value, mesh):

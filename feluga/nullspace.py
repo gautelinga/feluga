@@ -9,6 +9,8 @@ The vector is one on the dofs of `V` and zero elsewhere, normalized, laid out as
 columns. On a component of a mixed space it is set through the component's dofmap;
 `Function(W).sub(1).vector()` is a view onto the whole mixed vector, and setting it
 would make the null space the constants on every component.
+
+`block_constants(x, block)` is the same for a PETSc system of blocks given by index sets.
 """
 
 
@@ -26,3 +28,16 @@ def constant_nullspace(A, V):
     null = df.VectorSpaceBasis([x])
     df.as_backend_type(A).set_nullspace(null)
     return null
+
+
+def block_constants(x, block):
+    """The constants on one block of vectors laid out as the petsc4py Vec `x`, zero on the
+    others, as a PETSc NullSpace; `block` is the block's index set. Collective."""
+    from petsc4py import PETSc
+    z = x.duplicate()
+    z.set(0.0)
+    part = z.getSubVector(block)
+    part.set(1.0)
+    z.restoreSubVector(block, part)
+    z.normalize()
+    return PETSc.NullSpace().create(vectors=[z], comm=x.getComm())

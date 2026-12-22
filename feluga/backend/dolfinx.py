@@ -1732,9 +1732,7 @@ def solve(equation, u, bcs=None):
         bc.apply(A, b)
     solver.setOperators(A._m)
     solver.solve(b._v, u.vector()._v)
-    if solver.getConvergedReason() < 0:
-        raise RuntimeError("solve: LU failed (PETSc reason {})".format(
-            solver.getConvergedReason()))
+    ksp.check(solver, "solve: LU")
     return u
 
 

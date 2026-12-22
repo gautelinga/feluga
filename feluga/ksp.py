@@ -133,15 +133,41 @@ def diagonal_matrix(values, comm):
     return D
 
 
+def matrix_of_rows(cols, values, comm):
+    """A square distributed AIJ matrix from this rank's rows, a few entries each: `cols`
+    (n, k) their global columns, in any order, -1 for no entry, and `values` (n, k). Zeros
+    are stored; a row names a column once. `comm` an mpi4py communicator. Collective."""
+    import numpy as np
+    from petsc4py import PETSc
+    order = np.argsort(cols, axis=1)
+    cols, values = (np.take_along_axis(a, order, 1) for a in (cols, values))
+    keep = cols >= 0
+    indptr = np.r_[0, np.cumsum(keep.sum(axis=1))].astype(PETSc.IntType)
+    n, N = len(cols), comm.allreduce(len(cols))
+    A = PETSc.Mat().createAIJ(((n, N), (n, N)), comm=comm, csr=(
+        indptr, cols[keep].astype(PETSc.IntType), values[keep].astype(PETSc.ScalarType)))
+    A.assemble()
+    return A
+
+
+class SolveFailed(RuntimeError):
+    """A linear solve that did not converge: PETSc's converged `reason` (negative) and the
+    `iterations` made."""
+
+    def __init__(self, what, reason, iterations=0):
+        super().__init__("{} did not converge: PETSc reason {}, after {} iterations".format(
+            what, reason, iterations))
+        self.reason, self.iterations = reason, iterations
+
+
 def check(ksp, what="the Krylov solver"):
-    """The iterations of the petsc4py KSP's last solve, raising unless it converged (a
-    negative converged reason; the reason is the same on every rank, so every rank
-    raises)."""
+    """The iterations of the petsc4py KSP's last solve, raising SolveFailed unless it
+    converged (a negative converged reason; the reason is the same on every rank, so every
+    rank raises)."""
     iterations = ksp.getIterationNumber()
     reason = ksp.getConvergedReason()
     if reason < 0:
-        raise RuntimeError("{} did not converge: PETSc reason {}, after {} iterations"
-                           .format(what, reason, iterations))
+        raise SolveFailed(what, reason, iterations)
     return iterations
 
 

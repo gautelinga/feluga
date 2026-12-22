@@ -21,7 +21,7 @@ solvers.
     feluga.hierarchical_transfer  fields carried onto a refined mesh through its parent map
     feluga.nested_transfer  transfers between a mesh and its uniform refinement
     feluga.fast_interpolation  dolfin.interpolate between Lagrange spaces as a sparse product;
-                         p1_to_p2 from the dofmaps
+                         p1_to_p2, p1_interpolant and p2_edges from the dofmaps
     feluga.fast_assembly  dolfin.assemble for a form assembled again and again, compiled once
     feluga.fast_bc     DirichletBC.apply on a vector, the constrained dofs found once
     feluga.ksp         PETSc Krylov solvers set up from options under a prefix, and checked
@@ -30,7 +30,8 @@ solvers.
     feluga.saddle      a Stokes system's block preconditioner, either backend, and its solve
     feluga.recovery    the ZZ gradient recovered in a periodic P1 space
     feluga.cell_mean   |cell mean of u| for a P1 or P2 velocity
-    feluga.nullspace   the constants on a space, or on a mixed space's component, as a null space
+    feluga.nullspace   the constants on a space, a mixed space's component, or a block of a
+                         PETSc system, as a null space
     feluga.mixed       components of mixed Functions on their own spaces; vectors from scalars
     feluga.box         the faces of a box, and the walls of the obstacles inside it
     feluga.swap        a folder written whole, then swapped in by renaming

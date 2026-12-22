@@ -3,11 +3,13 @@ a preconditioner PETSc did not build refused; options set for a block and restor
 
     python3 -m pytest tests/test_ksp.py
 """
+import numpy as np
 import pytest
 
 PETSc = pytest.importorskip("petsc4py.PETSc")
 
-from feluga.ksp import configure, scoped, solver_options  # noqa: E402
+from feluga.ksp import (  # noqa: E402
+    check, configure, matrix_of_rows, scoped, SolveFailed, solver_options)
 
 
 def ksp():
@@ -100,3 +102,37 @@ def test_a_diagonal_matrix():
     D = diagonal_matrix([1.0, 2.0, 3.0], MPI.COMM_SELF)
     assert D.getSize() == (3, 3) and D.getInfo()["nz_used"] == 3
     assert np.array_equal(D.getDiagonal().getArray(), [1.0, 2.0, 3.0])
+
+
+def test_check_raises_solve_failed():
+    """A solve stopped at its iteration limit: SolveFailed, a RuntimeError, with PETSc's
+    reason and the iterations; a converged one's iterations are returned."""
+    from mpi4py import MPI
+    n = 20
+    rows = np.arange(n)[:, None]
+    cols = np.hstack([rows + 1, rows, rows - 1])         # not sorted, -1 at the first row
+    cols[cols == n] = -1
+    A = matrix_of_rows(cols, np.tile([-1.0, 2.0, -1.0], (n, 1)), MPI.COMM_SELF)
+    assert np.array_equal(A[:, :], 2 * np.eye(n) - np.eye(n, k=1) - np.eye(n, k=-1))
+    x, b = A.createVecs()
+    b.set(1.0)
+    k = ksp()
+    configure(k, "t4_", solver_options("cg", "none", {"ksp_max_it": 2}))
+    k.setOperators(A)
+    k.solve(b, x)
+    with pytest.raises(SolveFailed, match="the test did not converge") as err:
+        check(k, "the test")
+    assert isinstance(err.value, RuntimeError) and err.value.iterations == 2
+    assert err.value.reason == PETSc.KSP.ConvergedReason.DIVERGED_MAX_IT
+    k.setTolerances(max_it=n)
+    k.solve(b, x)
+    assert check(k) <= n
+
+
+def test_block_constants():
+    """The constants on one block of a PETSc vector's layout."""
+    from feluga.nullspace import block_constants
+    x = PETSc.Vec().createSeq(7)
+    null = block_constants(x, PETSc.IS().createStride(4, first=3, step=1, comm=PETSc.COMM_SELF))
+    v, = null.getVecs()
+    assert np.allclose(v.getArray(), [0.0] * 3 + [0.5] * 4)

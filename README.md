@@ -156,7 +156,7 @@ Each module's docstring has the details, the trade-offs and the measurements.
 |---|---|
 | `fast_assembly` | a form assembled every time step compiled once; constant matrices assembled once and shared |
 | `fast_bc` | `DirichletBC.apply` with the constrained dofs found once |
-| `fast_interpolation` | interpolation between Lagrange spaces as one sparse product built once; `p1_to_p2`, either backend |
+| `fast_interpolation` | interpolation between Lagrange spaces as one sparse product built once; `p1_to_p2`, `p1_interpolant` and `p2_edges`, either backend |
 | `couplings` | matrices that store only the blocks a form couples (a Stokes operator keeps under half of the mixed pattern) |
 
 ### Solvers
@@ -166,7 +166,7 @@ Each module's docstring has the details, the trade-offs and the measurements.
 | `ksp` | PETSc Krylov solvers from options under their own prefix, checked; `scoped` options; tuned BoomerAMG settings |
 | `saddle` | the block preconditioner of a Taylor-Hood Stokes system and its checked solve, either backend and layout |
 | `shared_amg` | one BoomerAMG for all velocity components of that preconditioner |
-| `nullspace` | the constants on a space, or on one component of a mixed space, as a null space |
+| `nullspace` | the constants on a space, on one component of a mixed space, or on a block of a PETSc system, as a null space |
 | `mixed` | a mixed Function's components through their collapsed spaces; vector Functions from scalars |
 
 ### Point values and gradients

@@ -450,10 +450,12 @@ def rebuild(mesh, partition):
     return Rebuild(mesh, partition).build()
 
 
-def seam_relabel(mesh, periodic, comm, tol=None):
+def seam_order(ids, x, periodic, comm, tol=None):
     """The vertices' new global ids that make every pair of identified periodic faces
-    number their vertices in one order, as a function of the old ids; None when the
-    numbering already does.
+    number their vertices in one order: `(old, new)`, the ids of the face vertices,
+    increasing, and what each becomes (`renumbered`); None when the numbering already
+    does. `ids` and `x` are this rank's vertices' global ids and coordinates, every vertex
+    on some rank.
 
     dolfin's periodic dofmap gives a slave entity its master's dofs, but lays the dofs
     inside an edge out by the edge's own vertex order, which is by global vertex id: where
@@ -465,17 +467,18 @@ def seam_relabel(mesh, periodic, comm, tol=None):
     with every periodic coordinate taken to the lower face: a vertex and its images share
     that position, so any two face vertices and their images come in one order, on every
     face. The other vertices keep theirs. `periodic` gives the identified axes; the box is
-    the coordinates' extent; `tol` as `check_pairing`'s. Collective: the face vertices'
+    the coordinates' extent; `tol` as `check_pairing`'s. DOLFINx needs none of this, but
+    its read_mesh_file numbers the faces so too: a checkpoint's cells lay their dofs out by
+    the vertex numbers, and either backend reads the other's. Collective: the face vertices'
     ids and positions are gathered on every rank, about n^((d-1)/d) of a mesh's n."""
     from feluga.hdf5_rows import extent
-    x = np.asarray(mesh.coordinates(), float)
+    x, gv = np.asarray(x, float), np.asarray(ids, dtype=np.int64)
     gdim = x.shape[1]
     axes = [a for a in range(gdim) if a < len(periodic) and periodic[a]]
     if not axes:
         return None
     lo, hi = extent(x, comm, gdim)
     tol = _face_tol(np.max(hi - lo), tol)
-    gv = np.asarray(mesh.topology().global_indices(0), dtype=np.int64)
     w = x.copy()
     on = np.zeros(len(x), bool)
     for a in axes:
@@ -493,30 +496,28 @@ def seam_relabel(mesh, periodic, comm, tol=None):
     new_of = rows[order, 0]
     if np.array_equal(old, new_of):
         return None
-    perm = np.argsort(new_of)       # new_of[perm] is sorted: old id new_of[perm[i]] -> old[i]
+    return old, old[np.argsort(new_of)]         # id new_of[i] becomes old[i]
 
-    def relabel(ids):
-        ids = np.asarray(ids, dtype=np.int64)
-        out = ids.copy()
-        i = np.searchsorted(new_of[perm], ids)
-        hit = (i < len(perm)) & (new_of[perm][np.minimum(i, len(perm) - 1)] == ids)
-        out[hit] = old[perm[i[hit]]]
-        return out
-    return relabel
+
+def renumbered(ids, old, new):
+    """`ids`, those in `old` (increasing) replaced by their `new`."""
+    ids = np.asarray(ids, dtype=np.int64)
+    i = np.minimum(np.searchsorted(old, ids), len(old) - 1)
+    return np.where(old[i] == ids, new[i], ids)
 
 
 def seam_ordered(mesh, periodic, comm=None, tol=None, log=None):
-    """`mesh`, its vertices renumbered in place (`seam_relabel`) so that dolfin's periodic
+    """`mesh`, its vertices renumbered in place (`seam_order`) so that dolfin's periodic
     dofmap pairs the dofs inside every face edge right, at any degree: the face vertices
     take their new global ids and every cell orders its entities by them again
     (dolfin's MeshOrdering), before any space is built on it. Unchanged when its
     numbering already does. Collective."""
     comm = mesh.mpi_comm() if comm is None else comm
-    relabel = seam_relabel(mesh, periodic, comm, tol)
-    if relabel is None:
-        return mesh
     gv = np.asarray(mesh.topology().global_indices(0), dtype=np.int64)
-    new = relabel(gv)
+    order = seam_order(gv, mesh.coordinates(), periodic, comm, tol)
+    if order is None:
+        return mesh
+    new = renumbered(gv, *order)
     local = np.flatnonzero(new != gv).astype(np.int64)
     _cpp(comm).reorder(mesh, local, new[local])
     if log is not None:
@@ -1178,7 +1179,7 @@ def check_space_pairing(V, L, periodic, comm, what='the space', exempt=None, low
     velocity's first component and the pressure). Degree 1 and 2 at vertices and edge
     midpoints; from degree 3 on at every node of the cells touching a face, where the
     element puts it (its dofs inside an edge are where dolfin can pair them swapped:
-    `seam_relabel`).
+    `seam_order`).
 
     `exempt`, an (m, 3) array of this rank's node positions, is the cut exception: a class of identified face nodes may hold more than one dof when
     every node in it is exempt -- on a cut mesh's inlet or outlet, where the node the

@@ -20,10 +20,13 @@ def _block(n, comm):
     return n * r // size, n * (r + 1) // size
 
 
-def read_mesh(path, comm, name="mesh"):
+def read_mesh(path, comm, name="mesh", periodic=None, tol=None):
     """The mesh `name` in the HDF5 file `path` (dolfin's layout), or the mesh of an XDMF
     file `path` (`*.xdmf`: the meshers', through meshio; a cell's id is its row, as dolfin
-    numbers it), distributed over `comm`. Collective."""
+    numbers it), distributed over `comm`. With `periodic`, the axes the problem identifies,
+    the vertices on those faces (to within `tol`, default feluga.box.FACE_TOL) are numbered
+    in one order on every face, as dolfin's read_mesh_file numbers them
+    (feluga.periodic_partition.seam_order). Collective."""
     import h5py
     import basix.ufl
     import dolfinx.mesh
@@ -56,6 +59,19 @@ def read_mesh(path, comm, name="mesh"):
         ids = np.arange(lo, hi, dtype=np.int64)
         rows = rows_of_labels(h5path, ids_name, ids, comm if comm.size > 1 else None)
         cells = fetch_rows(h5path, topo_name, rows, comm if comm.size > 1 else None)
+    if periodic is not None:
+        from feluga.box import FACE_TOL
+        from feluga.periodic_partition import renumbered, seam_order
+        rows = np.arange(*_block(n_x, comm), dtype=np.int64)
+        order = seam_order(rows, x, periodic, comm, FACE_TOL if tol is None else tol)
+        if order is not None:
+            old, new = order
+            cells = renumbered(cells, old, new)
+            back = np.argsort(new)              # vertex new[i] is the file's old[i]
+            source = renumbered(rows, new[back], old[back])
+            moved = np.flatnonzero(source != rows)
+            x[moved] = fetch_rows(h5path, coords_name, source[moved],
+                                  comm if comm.size > 1 else None)
     element = basix.ufl.element("Lagrange", celltype, 1, shape=(gdim,))
     return dolfinx.mesh.create_mesh(comm, np.asarray(cells, dtype=np.int64), element, x)
 

@@ -7,7 +7,8 @@ order), on one rank and three: as read, a periodic field interpolated into perio
 from its interpolation without the constraint and the pairing check refuses the space; through
 read_mesh_file the two are one function to round-off and the check passes. P2 pairs right either
 way. A checkpoint written on the mesh as read reads back on it and is refused on the renumbered
-mesh (feluga.tables.read_values: its face cells hand a dof different values).
+mesh (feluga.tables.read_values: its face cells hand a dof different values). DOLFINx numbers the
+faces as dolfin does, so either backend reads the other's checkpoints, on both numberings.
 
     python3 -m pytest tests/test_seam_order.py [-m mpi]
 """
@@ -90,6 +91,27 @@ def test_face_vertices_in_one_order_pair_p3_right(tmp_path, mesh, ranks):
     assert not fixed["refused"] and fixed["diff"] < 1e-12
     for read in ("as read", "read_mesh_file"):
         assert not got[(read, 2)]["refused"] and got[(read, 2)]["diff"] < 1e-12
+
+
+@pytest.mark.dolfinx
+@pytest.mark.parametrize("ranks", [1, pytest.param(3, marks=pytest.mark.mpi)])
+@pytest.mark.parametrize("mesh", ["rectangle", "cube"])
+def test_backends_read_each_others_checkpoints(tmp_path, mesh, ranks):
+    """Read on the numbering they were written on (renumbered or the file's), and refused on
+    the other; written on one rank and read on `ranks`, and the other way round."""
+    pytest.importorskip("dolfinx")
+    path, axes = ((_rectangle(str(tmp_path)), "10") if mesh == "rectangle"
+                  else (_cube(str(tmp_path)), "111"))
+
+    def worker(name, job, n):
+        return support.run([sys.executable, os.path.join(HERE, "seam_backends_worker.py"), name,
+                            job, path, axes], n, timeout=600).stdout
+    for writer, reader, n in (("dolfin", "dolfinx", 1), ("dolfinx", "dolfin", ranks)):
+        worker(writer, "write", n)
+        out = worker(reader, writer, ranks + 1 - n)
+        got = json.loads(next(k for k in out.splitlines() if k.startswith("RESULT "))[7:])
+        assert got["True, False"] == got["False, True"] == "refused", (writer, got)
+        assert max(got["True, True"], got["False, False"]) < 1e-12, (writer, got)
 
 
 def test_discontinuous_and_real_components_are_not_paired():

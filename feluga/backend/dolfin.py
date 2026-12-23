@@ -391,7 +391,7 @@ def refine_cells(mesh, markers):
     return refine_periodic(mesh, flags, list(upper), [], lower=list(lower))[0]
 
 
-def read_mesh_file(fname, periodic=None, tol=None):
+def read_mesh_file(fname, periodic=None, tol=None, renumber=True):
     """The mesh in the file fname: "mesh" in an HDF5 file (dolfin's layout), or the mesh
     of an XDMF file (`*.xdmf`, the meshers').
 
@@ -402,8 +402,11 @@ def read_mesh_file(fname, periodic=None, tol=None):
     (absolute; default feluga.box.FACE_TOL), as the PeriodicBox's. With `periodic`, on
     any number of processes, the periodic faces' vertices are then numbered in one order
     on every face (`seam_ordered`), so that the dofs inside a face edge pair right at any
-    degree. Without `periodic`, dolfin reads the mesh and `repair_partition` can fix the
-    partition afterwards.
+    degree. A checkpoint is read on the numbering it was written on: `renumber=False` keeps
+    the file's, for one written before feluga renumbered (degree 1 and 2 pair right on it
+    too; `check_periodic_pairing` refuses degree 3 and up where it does not). Without
+    `periodic`, dolfin reads the mesh and `repair_partition` can fix the partition
+    afterwards.
     """
     comm = MPI.comm_world
     if periodic is not None:
@@ -412,6 +415,8 @@ def read_mesh_file(fname, periodic=None, tol=None):
         tol = FACE_TOL if tol is None else tol
         # L=None: the upper faces are at the largest coordinates, all the partition needs.
         mesh = read_mesh(fname, None, periodic, comm, log=_root_print(comm), tol=tol)
+        if not renumber:
+            return mesh
         return seam_ordered(mesh, periodic, comm, tol=tol, log=_root_print(comm))
     mesh = Mesh()
     if fname.endswith(".xdmf"):
@@ -450,7 +455,7 @@ def check_periodic_pairing(box, spaces):
     a node on a periodic face of `box` (a PeriodicBox) a dof of its own instead of its
     partner's, in any of `spaces`. Degree 1 and 2 only under MPI (the partition's defect,
     feluga.periodic_partition); from degree 3 on serially too, where an edge's dofs can
-    be paired swapped on any number of ranks (`seam_relabel`). Collective."""
+    be paired swapped on any number of ranks (`seam_order`). Collective."""
     if not hasattr(box, "upper"):
         return
     comm = spaces[0].mesh().mpi_comm()

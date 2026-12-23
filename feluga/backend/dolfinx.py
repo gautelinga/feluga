@@ -325,13 +325,17 @@ def marker_counts(markers):
     return marker_bincount(markers.values[ext[ext < n_own]], comm)
 
 
-def read_mesh_file(fname, periodic=None, tol=None):
+def read_mesh_file(fname, periodic=None, tol=None, renumber=True):
     """The mesh in the file fname: "mesh" in an HDF5 file (dolfin's layout), or the mesh
     of an XDMF file (`*.xdmf`, the meshers'), numbered as dolfin numbers it
-    (feluga.dolfinx.mesh.read_mesh). `periodic` and `tol` are dolfin's concern (its
-    partition must be repaired); DOLFINx pairs periodic dofs on any partition."""
+    (feluga.dolfinx.mesh.read_mesh). DOLFINx pairs periodic dofs on any partition and
+    numbering; with `periodic` the periodic faces' vertices are numbered in one order as on
+    dolfin (`tol`: how near a face one is on it), so that either backend reads the other's
+    checkpoints. `renumber=False` keeps the file's numbering, for a checkpoint written
+    before feluga renumbered."""
     from feluga.dolfinx.mesh import read_mesh
-    return _first(read_mesh(fname, MPI.comm_world))
+    return _first(read_mesh(fname, MPI.comm_world, periodic=periodic if renumber else None,
+                            tol=tol))
 
 
 def BoxMesh(p0, p1, nx, ny, nz):

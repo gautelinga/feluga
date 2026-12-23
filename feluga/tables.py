@@ -242,8 +242,9 @@ def read_values(path, name, t):
         raise ValueError(
             "{}:{}: its cells lay their dofs out otherwise than this mesh's (the vertices "
             "numbered otherwise: written before feluga numbered a periodic mesh's face "
-            "vertices in one order, or on another mesh): a dof takes values {:.3g} apart "
-            "from its cells; it is not read".format(path, name, worst))
+            "vertices in one order -- then read the mesh with read_mesh_file(..., "
+            "renumber=False) -- or on another mesh): a dof takes values {:.3g} apart from "
+            "its cells; it is not read".format(path, name, worst))
     covered = np.zeros(hi - lo, dtype=bool)
     covered[row] = True
     if agreed(comm, not covered.all()):

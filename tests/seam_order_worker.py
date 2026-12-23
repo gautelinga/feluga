@@ -2,7 +2,7 @@
 a mesh and degree.
 
 `argv[1]` is a mesh file periodic along `argv[2]` (axes, e.g. "10" or "111") whose faces number
-their vertices in different orders. Read as it is (feluga.periodic_partition.read_mesh), a
+their vertices in different orders. Read as it is (`read_mesh_file` with `renumber=False`), a
 periodic CG space of the degree is checked (`check_periodic_pairing`) and a smooth periodic field
 interpolated into it and into the same space without the constraint: paired right, the two are
 one function (interpolation sets each node's value, and a periodic field's agree on partners), so
@@ -21,7 +21,7 @@ from mpi4py import MPI
 from feluga.backend.dolfin import check_periodic_pairing, read_mesh_file
 from feluga.dolfin_layout import read_function, write_function
 from feluga.periodic import periodic_box_from_bounds
-from feluga.periodic_partition import PairingError, read_mesh
+from feluga.periodic_partition import PairingError
 
 comm = MPI.COMM_WORLD
 path, axes = sys.argv[1], tuple(c == "1" for c in sys.argv[2])
@@ -85,7 +85,7 @@ def checkpoint(raw, ordered, ckpt):
     return dict(err=err, refused=refused)
 
 
-raw, ordered = read_mesh(path, None, axes, comm), read_mesh_file(path, periodic=axes)
+raw, ordered = (read_mesh_file(path, periodic=axes, renumber=r) for r in (False, True))
 for name, mesh in (("as read", raw), ("read_mesh_file", ordered)):
     for degree in (2, 3):
         r = case(mesh, degree)

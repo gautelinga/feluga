@@ -1,6 +1,7 @@
 """`feluga.jit`: dolfin's compile_cpp_code on a communicator smaller than MPI's world,
 built on its rank 0 and loaded on every rank of it, and a build that fails raising on
-every rank of it (dolfin's own waits for the whole world, and hangs there).
+every rank of it (dolfin's own waits for the whole world, and hangs there); dijitso's
+cache written by several jobs at once.
 
     python3 -m pytest tests/test_jit.py
 """
@@ -49,3 +50,64 @@ def test_a_dolfin_module_built_on_part_of_the_ranks(tmp_path):
     lines = sorted(l for l in proc.stdout.splitlines() if l.startswith(("ANSWER", "FAILED")))
     assert lines == ["ANSWER 0 42", "ANSWER 1 42", "ANSWER 2 7", "FAILED 0 True",
                      "FAILED 1 True"], proc.stdout[-3000:] + proc.stderr[-3000:]
+
+
+WRITERS = r"""
+import multiprocessing as mp
+import os
+import sys
+import feluga.backend.dolfin        # makes dijitso's cache safe
+from dijitso.build import lockfree_move_file
+
+def write(i, n, together, failed):
+    for k in range(n):
+        src, dst = "{}.src{}".format(k, i), "{}.so".format(k)
+        with open(src, "w") as f:
+            f.write(str(i) * 2000)
+        together.wait()
+        try:
+            lockfree_move_file(src, dst)
+            with open(dst) as f:
+                first = f.read()
+            together.wait()
+            with open(dst) as f:    # whole, and never replaced
+                assert f.read() == first == first[0] * 2000
+        except Exception as e:
+            failed.put("{}: {!r}".format(k, e))
+            together.abort()
+            return
+
+if __name__ == "__main__":
+    ctx = mp.get_context("fork")
+    together, failed = ctx.Barrier(4), ctx.SimpleQueue()
+    jobs = [ctx.Process(target=write, args=(i, 3000, together, failed)) for i in range(4)]
+    for job in jobs:
+        job.start()
+    for job in jobs:
+        job.join()
+    print("FAILED" if not failed.empty() else "STORED",
+          failed.get() if not failed.empty() else len(os.listdir(".")))
+"""
+
+
+def test_jobs_storing_one_file_in_dijitsos_cache(tmp_path):
+    """Four processes storing the same files at the same moment: none fails, the first
+    file stays, whole, and nothing else is left (dijitso's own move fails a few times in
+    a thousand)."""
+    pytest.importorskip("dolfin")
+    proc = support.run([sys.executable, "-c", WRITERS], timeout=300, cwd=str(tmp_path))
+    assert proc.stdout.split() == ["STORED", "3000"], proc.stdout + proc.stderr[-3000:]
+
+
+def test_a_file_system_without_hard_links(tmp_path, monkeypatch):
+    """`install_file` renames instead, and still keeps a file that is there."""
+    from feluga import jit
+
+    def no_link(src, dst):
+        raise PermissionError(1, "Operation not permitted")
+    monkeypatch.setattr(jit.os, "link", no_link)
+    for content in ("first", "second"):
+        (tmp_path / "src").write_text(content)
+        jit.install_file(str(tmp_path / "src"), str(tmp_path / "dst"))
+    assert [p.name for p in tmp_path.iterdir()] == ["dst"]
+    assert (tmp_path / "dst").read_text() == "first"

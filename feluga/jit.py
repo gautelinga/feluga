@@ -5,6 +5,7 @@
     path = install_dir(tmp, final)          a finished build moved into the cache
     mod = dolfin_module(code, comm, "what") dolfin.compile_cpp_code, built on rank 0
     mod = cppimport_module(path, name, comm) cppimport's build, on rank 0
+    safe_dijitso_cache()                    dijitso's cache safe for jobs started at once
 
 A rank-local `raise` before a collective is the shape that hangs: rank 0 fails to build
 (no compiler on PATH, a cache folder it may not write) and leaves, while the others wait
@@ -15,7 +16,8 @@ library late) is agreed on, so every rank raises with it.
 The cache is shared by concurrent jobs: a build goes into a fresh temporary folder next
 to its final place and is renamed there when complete (atomic on one file system), so no
 job loads a half-built library; a job that loses the race to the same folder uses the
-winner's. Nothing is ever deleted.
+winner's. Nothing is ever deleted. dijitso's cache, of dolfin's forms and modules, gets
+the same from `safe_dijitso_cache`, which feluga.backend.dolfin and `dolfin_module` call.
 
 Every rank loads what rank 0 built, so the caches must be on a file system all ranks
 see (a home or project folder on a cluster, not a node's /tmp): feluga' own
@@ -28,7 +30,9 @@ dolfin modules' `compile_cpp_code` (`dolfin_module`) and feluga.gradient
 (`cppimport_module`).
 """
 import os
+import shutil
 import time
+import uuid
 
 
 def on_rank0(comm, build, what):
@@ -84,6 +88,34 @@ def install_dir(tmp, final):
         return tmp
 
 
+def install_file(src, dst):
+    """Move the finished file `src` to `dst`, atomically, unless `dst` is there already:
+    then the first one stays (another job may have it loaded, and on NFS a replaced
+    library is lost to the other nodes) and `src` is removed."""
+    tmp = "{}.priv.{}".format(dst, uuid.uuid4().hex)
+    shutil.move(src, tmp)              # onto dst's file system, under a name of its own
+    try:
+        os.link(tmp, dst)              # atomic, and refused where dst exists
+    except FileExistsError:
+        pass
+    except OSError:                    # a file system without hard links
+        if not os.path.exists(dst):
+            os.replace(tmp, dst)
+            return
+    os.remove(tmp)
+
+
+def safe_dijitso_cache():
+    """Have dijitso store its files by `install_file`. Its own lockfree_move_file takes
+    several steps, between which jobs that compile the same form at once can delete each
+    other's file: one then stops with "Destination file should exist at this point!".
+    For this process; again is harmless."""
+    import dijitso.build
+    import dijitso.system
+    dijitso.system.lockfree_move_file = install_file
+    dijitso.build.lockfree_move_file = install_file    # imported there by name
+
+
 def dolfin_module(code, comm=None, what="dolfin.compile_cpp_code", **kwargs):
     """`dolfin.compile_cpp_code(code, **kwargs)`, built on rank 0 of `comm` and then
     loaded from the cache on every rank of it. dolfin's own compiles on rank 0 of its
@@ -93,6 +125,7 @@ def dolfin_module(code, comm=None, what="dolfin.compile_cpp_code", **kwargs):
     every rank (`on_every_rank`). `comm` None is dolfin's world. Collective on `comm`."""
     import dolfin
     import dolfin.jit.pybind11jit as pybind11jit
+    safe_dijitso_cache()
     wrapper = pybind11jit.dijitso_jit
     compile_alone = getattr(wrapper, "__wrapped__", None)
     if compile_alone is None:          # a dolfin without the wrapper: its own way

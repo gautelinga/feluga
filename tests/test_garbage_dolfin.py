@@ -31,3 +31,25 @@ def test_dolfin_derived_objects_collected(tmp_path, ranks):
     r = _run(tmp_path, ranks)
     assert r["before_set_default_mesh_mb"] > 5.0, r    # kept...
     assert r["after_set_default_mesh_mb"] < 0.05, r    # ...until recorded
+
+
+DROPPED = """
+import gc
+import dolfin
+import feluga.backend.dolfin as B
+for n in (8, 9, 10):
+    mesh = dolfin.UnitSquareMesh(n, n)
+    B.set_default_mesh(mesh)
+    B.set_default_mesh(mesh)
+    del mesh
+    gc.collect()
+    B.collect_garbage()
+from feluga.garbage import _HELD
+assert len(_HELD) == 3, len(_HELD)
+"""
+
+
+@pytest.mark.parametrize("ranks", [1, pytest.param(2, marks=pytest.mark.mpi)])
+def test_a_mesh_dropped_after_it_was_recorded(ranks):
+    """dolfin frees a mesh's communicator with it: collect_garbage must not touch that."""
+    support.run([sys.executable, "-c", DROPPED], ranks)

@@ -196,13 +196,15 @@ class VTKHDFFile:
         """The file, opened once: by every rank under MPI-IO (`hdf5_rows.mpio`), else by
         rank zero alone (None on the others), as `hdf5_rows.write_rows` takes it."""
         import h5py
+        from feluga.abort import aborting
         from feluga.hdf5_rows import mpio
         if not self._opened:
             self._opened = True
             if mpio(self.comm):
                 self._h5 = h5py.File(self.path, "w", driver="mpio", comm=self.comm)
             elif self.comm is None or self.comm.Get_rank() == 0:
-                self._h5 = h5py.File(self.path, "w")
+                with aborting(self.comm):       # the other ranks do not see it fail
+                    self._h5 = h5py.File(self.path, "w")
             if self._h5 is not None:
                 g = self._h5.create_group("VTKHDF")
                 g.attrs["Version"] = np.array([2, 2], dtype=np.int64)
@@ -236,6 +238,7 @@ class VTKHDFFile:
 
     def write_mesh(self, L):
         """The grid: points, cells and the counts. Collective."""
+        from feluga.abort import aborting
         n = n_nodes(L.tdim, L.degree)
         coords = L.coords
         if coords.shape[1] < 3:
@@ -250,9 +253,10 @@ class VTKHDFFile:
         self._rows("VTKHDF/Offsets", rows, rows * n, L.n_cells + 1)
         self._rows("VTKHDF/Types", L.cell_offset + np.arange(own),
                    np.full(own, VTK_LAGRANGE[L.tdim], dtype=np.uint8), L.n_cells)
-        self._small("VTKHDF/NumberOfPoints", [L.n_nodes])
-        self._small("VTKHDF/NumberOfCells", [L.n_cells])
-        self._small("VTKHDF/NumberOfConnectivityIds", [L.n_cells * n])
+        with aborting(self.comm):
+            self._small("VTKHDF/NumberOfPoints", [L.n_nodes])
+            self._small("VTKHDF/NumberOfCells", [L.n_cells])
+            self._small("VTKHDF/NumberOfConnectivityIds", [L.n_cells * n])
         self._layout = L
 
     def _grow(self, name, value, dtype):
@@ -272,6 +276,7 @@ class VTKHDFFile:
         """A step at time t: `fields` {name: values}, the same names every step. Each
         field's values are appended to `PointData/<name>`, and `Steps` grows by an entry
         (its offsets: where the step's values start). Collective."""
+        from feluga.abort import aborting
         if self._layout is None:
             self.write_mesh(L)
         elif L is not self._layout:
@@ -290,16 +295,17 @@ class VTKHDFFile:
             starts[name] = self._rows("VTKHDF/PointData/" + name, L.rows, values, L.n_nodes,
                                       plans=L.plans, append=True)
         self._times.append(float(t))
-        self._grow("VTKHDF/Steps/Values", float(t), "f8")
-        for key in ("PartOffsets", "PointOffsets", "CellOffsets", "ConnectivityIdOffsets"):
-            self._grow("VTKHDF/Steps/" + key, 0, "i8")
-        self._grow("VTKHDF/Steps/NumberOfParts", 1, "i8")
-        for name in names:
-            self._grow("VTKHDF/Steps/PointDataOffsets/" + name, starts[name], "i8")
-        h5 = self._file()
-        if h5 is not None:
-            h5["VTKHDF/Steps"].attrs["NSteps"] = np.int64(len(self._times))
-            h5.flush()
+        with aborting(self.comm):
+            self._grow("VTKHDF/Steps/Values", float(t), "f8")
+            for key in ("PartOffsets", "PointOffsets", "CellOffsets", "ConnectivityIdOffsets"):
+                self._grow("VTKHDF/Steps/" + key, 0, "i8")
+            self._grow("VTKHDF/Steps/NumberOfParts", 1, "i8")
+            for name in names:
+                self._grow("VTKHDF/Steps/PointDataOffsets/" + name, starts[name], "i8")
+            h5 = self._file()
+            if h5 is not None:
+                h5["VTKHDF/Steps"].attrs["NSteps"] = np.int64(len(self._times))
+                h5.flush()
 
     def close(self):
         if self._h5 is not None:

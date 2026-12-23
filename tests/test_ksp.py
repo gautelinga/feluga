@@ -3,6 +3,8 @@ a preconditioner PETSc did not build refused; options set for a block and restor
 
     python3 -m pytest tests/test_ksp.py
 """
+import pickle
+
 import numpy as np
 import pytest
 
@@ -124,6 +126,8 @@ def test_check_raises_solve_failed():
         check(k, "the test")
     assert isinstance(err.value, RuntimeError) and err.value.iterations == 2
     assert err.value.reason == PETSc.KSP.ConvergedReason.DIVERGED_MAX_IT
+    again = pickle.loads(pickle.dumps(err.value))
+    assert str(again) == str(err.value) and again.reason == err.value.reason
     k.setTolerances(max_it=n)
     k.solve(b, x)
     assert check(k) <= n

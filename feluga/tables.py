@@ -233,24 +233,19 @@ def read_values(path, name, t):
     # (another vertex numbering: a periodic mesh read before feluga numbered its face
     # vertices in one order, periodic_partition.seam_ordered) hands it another node's, and
     # the values would land on the wrong nodes
-    m, v = mine[own], vals[own]
-    order = np.argsort(m, kind="stable")
-    m, v = m[order], v[order]
-    first = np.r_[True, m[1:] != m[:-1]]
-    start = np.flatnonzero(first)
-    spread = (np.maximum.reduceat(v, start) - np.minimum.reduceat(v, start)) if len(m) else v
-    scale = np.max(np.abs(vals)) if len(vals) else 0.0
-    worst = np.max(spread) if len(spread) else 0.0
+    row, v = mine[own] - lo, vals[own]
+    out = np.empty(hi - lo)
+    out[row] = v                    # one cell's value a dof; the others' must be the same
+    worst = np.max(np.abs(out[row] - v), initial=0.0)
+    scale = np.max(np.abs(vals), initial=0.0)
     if agreed(comm, bool(worst > 1e-12 * scale)):
         raise ValueError(
             "{}:{}: its cells lay their dofs out otherwise than this mesh's (the vertices "
             "numbered otherwise: written before feluga numbered a periodic mesh's face "
             "vertices in one order, or on another mesh): a dof takes values {:.3g} apart "
             "from its cells; it is not read".format(path, name, worst))
-    out = np.empty(hi - lo)
-    out[mine[own] - lo] = vals[own]
     covered = np.zeros(hi - lo, dtype=bool)
-    covered[mine[own] - lo] = True
+    covered[row] = True
     if agreed(comm, not covered.all()):
         raise RuntimeError("{}:{}: some owned dofs are in none of this rank's cells".format(
             path, name))

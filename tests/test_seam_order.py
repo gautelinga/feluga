@@ -90,3 +90,16 @@ def test_face_vertices_in_one_order_pair_p3_right(tmp_path, mesh, ranks):
     assert not fixed["refused"] and fixed["diff"] < 1e-12
     for read in ("as read", "read_mesh_file"):
         assert not got[(read, 2)]["refused"] and got[(read, 2)]["diff"] < 1e-12
+
+
+def test_discontinuous_and_real_components_are_not_paired():
+    """Their dofs belong to a cell, or to none: a face has nothing to pair."""
+    df = pytest.importorskip("dolfin")
+    from feluga.backend.dolfin import check_periodic_pairing
+    from feluga.periodic import periodic_box
+    box = periodic_box((1, 1), periodic=(True, False))
+    dg, real = (df.FiniteElement(*e) for e in (("DG", df.triangle, 3), ("R", df.triangle, 0)))
+    p3 = df.FiniteElement("CG", df.triangle, 3)
+    mesh = df.UnitSquareMesh(4, 4)              # its face edges pair right
+    check_periodic_pairing(box, [df.FunctionSpace(mesh, e, constrained_domain=box)
+                                 for e in (dg, df.MixedElement([p3, real]))])

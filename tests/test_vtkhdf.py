@@ -253,3 +253,14 @@ def test_p2_stays_xdmf(tmp_path):
     out.close()
     assert out.path.endswith("u.xdmf") and os.path.exists(tmp_path / "u.xdmf")
     assert not os.path.exists(tmp_path / "u.vtkhdf")
+
+
+@pytest.mark.mpi
+def test_a_file_that_cannot_be_opened_ends_the_job(tmp_path):
+    """Without MPI-IO rank zero alone opens the file, and the other ranks wait for it."""
+    pytest.importorskip("mpi4py")
+    code = ("from mpi4py import MPI; from feluga.vtkhdf import VTKHDFFile; "
+            "VTKHDFFile(MPI.COMM_WORLD, {!r})._file(); MPI.COMM_WORLD.Barrier()")
+    proc = support.run([sys.executable, "-c", code.format(str(tmp_path / "none" / "u.vtkhdf"))],
+                       2, env={"H5PY_NEVER_USE_MPI": "1"}, timeout=60, check=False)
+    assert proc.returncode and "aborting the job" in proc.stderr, proc.stderr

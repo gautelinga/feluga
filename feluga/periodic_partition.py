@@ -1197,8 +1197,11 @@ def check_space_pairing(V, L, periodic, comm, what='the space', exempt=None, low
 def _component_dofmaps(V):
     """(dofmap, degree, element) of each Lagrange component V's pairing is checked on: a
     scalar space's own, a vector space's first component's, a mixed space's components'
-    (each by the same rule)."""
+    (each by the same rule); none of a discontinuous or Real one, whose dofs a face does
+    not share."""
     element = V.ufl_element()
+    if element.family() in ('Discontinuous Lagrange', 'Real'):
+        return []
     if element.family() == 'Mixed':
         return [d for i in range(V.num_sub_spaces()) for d in _component_dofmaps(V.sub(i))]
     W = V.sub(0) if V.num_sub_spaces() else V

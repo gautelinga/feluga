@@ -157,7 +157,10 @@ class SolveFailed(RuntimeError):
     def __init__(self, what, reason, iterations=0):
         super().__init__("{} did not converge: PETSc reason {}, after {} iterations".format(
             what, reason, iterations))
-        self.reason, self.iterations = reason, iterations
+        self.what, self.reason, self.iterations = what, reason, iterations
+
+    def __reduce__(self):               # pickled with its arguments, not its message
+        return type(self), (self.what, self.reason, self.iterations)
 
 
 def check(ksp, what="the Krylov solver"):

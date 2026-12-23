@@ -31,6 +31,7 @@ from feluga.fast_assembly import assemble_matrix  # noqa: F401
 from feluga.fast_bc import apply as apply_bc  # noqa: F401
 from feluga.fast_interpolation import interpolate as _fast_interpolate
 from feluga.fast_interpolation import values as nodal_values  # noqa: F401
+from feluga.jit import safe_dijitso_cache
 from feluga.mixed import (  # noqa: F401
     AssignedVectorFunction, set_subfunction, subfunction, subspace)
 from feluga.nullspace import constant_nullspace  # noqa: F401
@@ -47,6 +48,8 @@ try:
         raise ImportError
 except ImportError:
     import ufl
+
+safe_dijitso_cache()    # before the first form is compiled: jobs started at once share it
 
 name = "dolfin"
 Coefficient = ufl.Coefficient

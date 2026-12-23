@@ -11,8 +11,9 @@ numbers; a reader matches nodes by position, so either backend reads either's fi
 VTK's Lagrange nodes are equally spaced, as legacy dolfin's are; DOLFINx's default
 Lagrange element of degree 3 and up puts its dofs at warped (GLL) points instead. Both
 spaces hold the same polynomials on a cell, so a field on a warped space is carried onto
-the equispaced one by interpolation, which is exact, and read back the same way; a field
-already on an equispaced space is read off its dofs directly. A node's value is read off
+the equispaced one by interpolation, which is exact: written by a sparse matrix made once
+a space, a step being one product, and read back by DOLFINx's; a field already on an
+equispaced space is read off its dofs directly. A node's value is read off
 the (equispaced) field's dofmap at the (cell, local index) of the plain space's dof: a
 scalar or blocked space of the same degree and variant numbers a cell's dofs as the plain
 one does. Its ghosts must be current (the backend's TimeSeriesFile syncs). A periodic
@@ -104,6 +105,26 @@ class _DolfinxLayout(Layout):
         equispaced space of the layout's degree)."""
         return np.asarray(V.dofmap.list)[self.cell, self.local]
 
+    def node_values(self, V):
+        """The matrix (scipy, CSR) that takes the local dofs (blocks) of a field on V, of
+        the layout's degree on any variant, to its values at this rank's nodes: V's basis
+        at the equispaced points of the node's cell, but for the entries that vanish."""
+        from scipy.sparse import csr_matrix
+        e = V.ufl_element()
+        basis = (e.sub_elements[0] if e.block_size > 1 else e).basix_element
+        phi = basis.tabulate(0, self._W.ufl_element().basix_element.points)[0, :, :, 0]
+        phi[np.abs(phi) < 1e-13] = 0.0
+        here, at = [], []
+        for i, row in enumerate(phi):               # the nodes that are their cell's i-th
+            k, j = np.flatnonzero(self.local == i), np.flatnonzero(row)
+            here.append(np.repeat(k, len(j)))
+            at.append((np.asarray(V.dofmap.list)[self.cell[k]][:, j].reshape(-1),
+                       np.tile(row[j], len(k))))
+        cols, values = (np.concatenate(a) for a in zip(*at))
+        imap = V.dofmap.index_map
+        return csr_matrix((values, (np.concatenate(here), cols)),
+                          shape=(len(self.cell), imap.size_local + imap.num_ghosts))
+
 
 def layout_of(f):
     """The layout of the first field of a series."""
@@ -113,26 +134,17 @@ def layout_of(f):
 
 def values_of(f, L, takes):
     """f's values at the layout's nodes, a row a node (a column a component): read off its
-    dofs when its space is equispaced, else off its interpolant on an equispaced space of
-    its value shape (made once a space, kept in `takes`)."""
-    from dolfinx import fem
+    dofs when its space is equispaced, else interpolated there (`node_values`); what a
+    space needs is made once and kept in `takes`."""
     V = f.function_space
     if _check(V) != L.degree:
         raise ValueError("VTKHDF: every field of a series has the degree of its first")
     held = takes.get(id(V))
     if held is None or held[0] is not V:        # keyed by id, the space held: not reused
-        if _equispaced(V):
-            held = (V, None, L.node_dofs(V))
-        else:
-            E = equispaced_space(V.mesh, L.degree, V.ufl_element().reference_value_shape)
-            held = (V, fem.Function(E), L.node_dofs(E))
+        held = (V, L.node_dofs(V) if _equispaced(V) else L.node_values(V))
         takes[id(V)] = held
-    _, carrier, dofs = held
-    if carrier is not None:
-        carrier.interpolate(f)
-        f = carrier
-    bs = f.function_space.dofmap.index_map_bs
-    return np.asarray(f.x.array).reshape(-1, bs)[dofs]
+    x = np.asarray(f.x.array).reshape(-1, V.dofmap.index_map_bs)
+    return x[held[1]] if _equispaced(V) else held[1] @ x
 
 
 def _read_owned(path, name, counter, u):

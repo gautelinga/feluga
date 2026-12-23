@@ -325,13 +325,17 @@ def marker_counts(markers):
     return marker_bincount(markers.values[ext[ext < n_own]], comm)
 
 
-def read_mesh_file(fname, periodic=None, tol=None):
+def read_mesh_file(fname, periodic=None, tol=None, renumber=True):
     """The mesh in the file fname: "mesh" in an HDF5 file (dolfin's layout), or the mesh
     of an XDMF file (`*.xdmf`, the meshers'), numbered as dolfin numbers it
-    (feluga.dolfinx.mesh.read_mesh). `periodic` and `tol` are dolfin's concern (its
-    partition must be repaired); DOLFINx pairs periodic dofs on any partition."""
+    (feluga.dolfinx.mesh.read_mesh). DOLFINx pairs periodic dofs on any partition and
+    numbering; with `periodic` the periodic faces' vertices are numbered in one order as on
+    dolfin (`tol`: how near a face one is on it), so that either backend reads the other's
+    checkpoints. `renumber=False` keeps the file's numbering, for a checkpoint written
+    before feluga renumbered."""
     from feluga.dolfinx.mesh import read_mesh
-    return _first(read_mesh(fname, MPI.comm_world))
+    return _first(read_mesh(fname, MPI.comm_world, periodic=periodic if renumber else None,
+                            tol=tol))
 
 
 def BoxMesh(p0, p1, nx, ny, nz):
@@ -1732,9 +1736,7 @@ def solve(equation, u, bcs=None):
         bc.apply(A, b)
     solver.setOperators(A._m)
     solver.solve(b._v, u.vector()._v)
-    if solver.getConvergedReason() < 0:
-        raise RuntimeError("solve: LU failed (PETSc reason {})".format(
-            solver.getConvergedReason()))
+    ksp.check(solver, "solve: LU")
     return u
 
 
@@ -1797,15 +1799,24 @@ class TimeSeriesFile:
     """A field's time series, `write(function, t)` and `close()`: XDMF in the layout
     dolfin's TimeSeriesFile (feluga.xdmf.XDMFFile2) writes, word for word
     (feluga.dolfinx.xdmf.XDMFSeries): a P2 field keeps its midside nodes, the mesh is
-    stored once, and both backends' series read, merge and continue alike."""
+    stored once, and both backends' series read, merge and continue alike. A field of
+    degree 3 and up goes to a VTKHDF file beside it instead, `path` with the suffix
+    `.vtkhdf` (feluga.vtkhdf, as on dolfin); `path` is the file written once the first
+    step is."""
 
     def __init__(self, comm, path):
         from feluga.dolfinx.xdmf import XDMFSeries
-        self.path = path
-        self._series = XDMFSeries(comm, path)
+        from feluga.vtkhdf import TimeSeries
+        self._series = TimeSeries(comm, path, lambda: XDMFSeries(comm, path),
+                                  lambda f: f.function_space.ufl_element().embedded_superdegree)
+
+    @property
+    def path(self):
+        return self._series.path
 
     def write(self, obj, t):
-        self._series.write(sync(obj), float(t))
+        fields = tuple(sync(f) for f in obj) if isinstance(obj, (tuple, list)) else sync(obj)
+        self._series.write(fields, float(t))
 
     def close(self):
         self._series.close()
@@ -1871,7 +1882,13 @@ def read_vector_function_h5(path, name, components):
 
 def read_series_step(path, name, counter, u):
     """Step `counter` of field `name` of an XDMF time series (feluga.xdmf.XDMFFile2's
-    layout, either backend's) into u (feluga.dolfinx.xdmf_read.read_nodal)."""
+    layout, either backend's) into u (feluga.dolfinx.xdmf_read.read_nodal); a `.vtkhdf`
+    path is a VTKHDF series (feluga.dolfinx.vtkhdf.read_dolfinx: u of the file's
+    degree)."""
+    if str(path).endswith(".vtkhdf"):
+        from feluga.dolfinx.vtkhdf import read_dolfinx
+        read_dolfinx(path, name, counter, u)
+        return u.restrict()
     from feluga.dolfinx.xdmf_read import read_nodal
     read_nodal(path, name, counter, u)
     return u.restrict()

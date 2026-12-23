@@ -102,7 +102,12 @@ class XDMFFile(XDMFFile2):
 
 
 def set_default_mesh(mesh):
-    """Nothing: dolfin's Constants and Expressions belong to no mesh."""
+    """dolfin's Constants and Expressions belong to no mesh; the mesh's communicator is
+    recorded for collect_garbage (feluga.garbage.register): the PETSc objects Python
+    derives from dolfin's (a matrix's diagonal or copy, a vector's copy) are on it, not
+    on COMM_WORLD, and petsc4py would keep every one dropped. Collective."""
+    from feluga.garbage import register
+    register(mesh.mpi_comm())
 
 
 def constant_on(value, mesh):
@@ -386,7 +391,7 @@ def refine_cells(mesh, markers):
     return refine_periodic(mesh, flags, list(upper), [], lower=list(lower))[0]
 
 
-def read_mesh_file(fname, periodic=None, tol=None):
+def read_mesh_file(fname, periodic=None, tol=None, renumber=True):
     """The mesh in the file fname: "mesh" in an HDF5 file (dolfin's layout), or the mesh
     of an XDMF file (`*.xdmf`, the meshers').
 
@@ -394,16 +399,25 @@ def read_mesh_file(fname, periodic=None, tol=None):
     in blocks and partitioned by feluga.periodic_partition, so that no process holds
     a vertex of a periodic face without knowing that it is periodic (dolfin's periodic
     dofmap would give that vertex a wrong dof); `tol`, how near a face a vertex is on it
-    (absolute; default feluga.box.FACE_TOL), as the PeriodicBox's. Without `periodic`,
-    dolfin reads the mesh and `repair_partition` can fix the partition afterwards.
+    (absolute; default feluga.box.FACE_TOL), as the PeriodicBox's. With `periodic`, on
+    any number of processes, the periodic faces' vertices are then numbered in one order
+    on every face (`seam_ordered`), so that the dofs inside a face edge pair right at any
+    degree. A checkpoint is read on the numbering it was written on: `renumber=False` keeps
+    the file's, for one written before feluga renumbered (degree 1 and 2 pair right on it
+    too; `check_periodic_pairing` refuses degree 3 and up where it does not). Without
+    `periodic`, dolfin reads the mesh and `repair_partition` can fix the partition
+    afterwards.
     """
     comm = MPI.comm_world
-    if periodic is not None and comm.size > 1:
+    if periodic is not None:
         from feluga.box import FACE_TOL
-        from feluga.periodic_partition import read_mesh
+        from feluga.periodic_partition import read_mesh, seam_ordered
+        tol = FACE_TOL if tol is None else tol
         # L=None: the upper faces are at the largest coordinates, all the partition needs.
-        return read_mesh(fname, None, periodic, comm, log=_root_print(comm),
-                         tol=FACE_TOL if tol is None else tol)
+        mesh = read_mesh(fname, None, periodic, comm, log=_root_print(comm), tol=tol)
+        if not renumber:
+            return mesh
+        return seam_ordered(mesh, periodic, comm, tol=tol, log=_root_print(comm))
     mesh = Mesh()
     if fname.endswith(".xdmf"):
         from dolfin import XDMFFile
@@ -439,14 +453,15 @@ def repair_partition(mesh, box, log=None):
 def check_periodic_pairing(box, spaces):
     """Raise feluga.periodic_partition.PairingError if dolfin's periodic dofmap gave
     a node on a periodic face of `box` (a PeriodicBox) a dof of its own instead of its
-    partner's, in any of `spaces` of degree 1 or 2. Collective."""
-    mesh = spaces[0].mesh()
-    comm = mesh.mpi_comm()
-    if comm.size == 1 or not hasattr(box, "upper"):
+    partner's, in any of `spaces`. Degree 1 and 2 only under MPI (the partition's defect,
+    feluga.periodic_partition); from degree 3 on serially too, where an edge's dofs can
+    be paired swapped on any number of ranks (`seam_order`). Collective."""
+    if not hasattr(box, "upper"):
         return
+    comm = spaces[0].mesh().mpi_comm()
     from feluga.periodic_partition import check_space_pairing
     for V in spaces:
-        if V.ufl_element().degree() <= 2:
+        if comm.size > 1 or V.ufl_element().degree() >= 3:
             check_space_pairing(V, box.upper, box.periodic, comm, what=str(V.ufl_element()),
                                 lower=box.lower, tol=getattr(box, "tol", None))
 
@@ -462,14 +477,20 @@ def weighted_gradient_matrix(V, S, i):
 
 
 def TimeSeriesFile(comm, path):
-    """A field's time series, `write(function, t)` and `close()`: XDMF that keeps the
-    midside nodes of a P2 field, compressed (feluga.xdmf.XDMFFile2), written
-    incrementally."""
-    from feluga.xdmf import XDMFFile2
-    f = XDMFFile2(comm, path)
-    f.parameters["rewrite_function_mesh"] = False
-    f.parameters["flush_output"] = True
-    return f
+    """A field's time series, `write(function, t)` and `close()`, written incrementally:
+    XDMF that keeps the midside nodes of a P2 field, compressed (feluga.xdmf.XDMFFile2);
+    a field of degree 3 and up goes to a VTKHDF file beside it instead, `path` with the
+    suffix `.vtkhdf` (feluga.vtkhdf: XDMF has no cubic cells). The returned object's
+    `path` is the file written once the first step is."""
+    from feluga.vtkhdf import TimeSeries
+
+    def xdmf():
+        from feluga.xdmf import XDMFFile2
+        f = XDMFFile2(comm, path)
+        f.parameters["rewrite_function_mesh"] = False
+        f.parameters["flush_output"] = True
+        return f
+    return TimeSeries(comm, path, xdmf, lambda f: f.function_space().ufl_element().degree())
 
 
 def _into_components(components, read):
@@ -492,7 +513,11 @@ def read_vector_function_h5(path, name, components):
 
 def read_series_step(path, name, counter, u):
     """Step `counter` of field `name` of an XDMF time series (feluga.xdmf.XDMFFile2's
-    layout, written by either backend) into u."""
+    layout, written by either backend) into u; a `.vtkhdf` path is a VTKHDF series
+    (feluga.vtkhdf.read_dolfin: u of the file's degree)."""
+    if str(path).endswith(".vtkhdf"):
+        from feluga.vtkhdf import read_dolfin
+        return read_dolfin(path, name, counter, u)
     from feluga.xdmf import XDMFFile2
     with XDMFFile2(u.function_space().mesh().mpi_comm(), path) as xdmf:
         xdmf.read_checkpoint(u, name, counter)

@@ -8,17 +8,28 @@ communicator, on every rank of it. Until then a dropped matrix keeps all its mem
 
 `register(comm)` records a communicator objects are made on; `cleanup()` destroys the
 dropped objects on every recorded one and on COMM_WORLD, `cleanup(comm)` on one.
-Both are collective over the communicators concerned, which the ranks must record in
+All are collective over the communicators concerned, which the ranks must record in
 the same order (as collective constructions, such as spaces, do).
+
+A mesh frees its communicator with itself, and a freed one can be neither cleaned nor
+compared. What is recorded is therefore PETSc's own duplicate of it, the one the objects
+are on, held by an empty Vec: it outlives the mesh, at the cost of one communicator kept
+for each mesh recorded.
 """
 
-_COMMS = []
+_HELD = []          # an empty Vec on each recorded communicator
 
 
 def register(comm):
-    """Record `comm` (an mpi4py communicator) for `cleanup`, once."""
-    if not any(comm is c or comm == c for c in _COMMS):
-        _COMMS.append(comm)
+    """Record `comm` (an mpi4py communicator) for `cleanup`, once. Collective."""
+    from petsc4py import PETSc
+    held = PETSc.Vec().create(comm)
+    # as mpi4py's: petsc4py's own == holds for any two communicators of the same ranks
+    own = held.getComm().tompi4py()
+    if any(own == h.getComm().tompi4py() for h in _HELD):
+        held.destroy()
+    else:
+        _HELD.append(held)
 
 
 def cleanup(comm=None):
@@ -31,6 +42,6 @@ def cleanup(comm=None):
     if comm is not None:
         PETSc.garbage_cleanup(comm)
         return
-    for c in _COMMS:
-        PETSc.garbage_cleanup(c)
+    for held in _HELD:
+        PETSc.garbage_cleanup(held.getComm())
     PETSc.garbage_cleanup()

@@ -13,7 +13,9 @@ cell and builds a Function every call.
 
 A scalar P1 -> P2 pair is built from the two dofmaps instead (`p1_to_p2`, on either
 backend): each P2 vertex dof takes its vertex's P1 dof, each edge dof half of each end's,
-with no point search and from local cells alone.
+with no point search and from local cells alone. `p1_interpolant` is a P2 space's
+interpolation to P1 and back, a P2 field again, on every component; `p2_edges` the edges it
+is made from.
 
 Any degrees, scalar, vector or tensor; on a periodic space; in parallel. The source may be a
 component of a mixed Function (from Function.split()), whose vector is the mixed
@@ -161,6 +163,60 @@ def _p1_to_p2_dolfinx(S1, S2, chunk):
             yield np.where(own, c2 - lo2, -1), U1.compact[D1[start:start + chunk]]
     return _p1_to_p2_csr(blocks(), nz, nnz, U2.n_owned, U2.n_global, U1.n_owned,
                          U1.n_global, S2.mesh.comm)
+
+
+def p2_edges(V):
+    """The edges of a P2 space V (triangles or tetrahedra; mixed or vector spaces with every
+    component P2), by this rank's owned dofs, as the vector's indices: `ends` (n, 2), the
+    dofs of an edge dof's two vertices, of its own component, and `first` (n,), the first
+    component's dof on the same edge; -1 at the vertex dofs. Either backend, periodic spaces
+    alike. Collective."""
+    from feluga.hdf5_rows import agreed
+    from feluga.tables import space_tables
+    from feluga.ufc import UFC_EDGES
+    t = space_tables(V)
+    if any(degree != 2 for _, _, degree in t.components):
+        raise ValueError("p2_edges: every component P2, not {}".format(
+            [degree for _, _, degree in t.components]))
+    nv = t.vertices_per_cell                 # a cell's dofs: its vertices', then UFC's edges'
+    pairs = UFC_EDGES[t.gdim]
+    lo, hi = t.owned
+    ends = np.full((hi - lo, 2), -1, dtype=np.int64)
+    first = np.full(hi - lo, -1, dtype=np.int64)
+    seen = np.zeros(hi - lo, dtype=bool)
+    lead = t.component(0)[0]
+    for i in range(len(t.components)):
+        dofs = t.component(i)[0]
+        for k in range(dofs.shape[1]):
+            own = (dofs[:, k] >= lo) & (dofs[:, k] < hi)
+            row = dofs[own, k] - lo
+            seen[row] = True
+            if k >= nv:                 # the cells that share an edge agree on its entries
+                ends[row] = dofs[own][:, pairs[k - nv]]
+                first[row] = lead[own, k]
+    if agreed(t.comm, not seen.all()):               # every rank raises, or none
+        raise RuntimeError("p2_edges: an owned dof is in none of its rank's cells")
+    if agreed(t.comm, ((ends[:, 0] == ends[:, 1]) & (first >= 0)).any()):
+        # a mesh one cell across a period
+        raise RuntimeError("p2_edges: an edge joins a vertex to its own periodic image")
+    return ends, first
+
+
+def p1_interpolant(V, ends=None):
+    """The interpolation of a P2 space's fields to P1, as P2 fields, component by component:
+    a vertex keeps its value, an edge takes the mean of its two vertices'. A petsc4py Mat on
+    V's vectors, whose edge rows also store a zero diagonal (so that the identity can be added
+    in place). `ends`: `p2_edges`' when the caller has them. Collective."""
+    from feluga.backend import is_dolfinx
+    from feluga.ksp import matrix_of_rows
+    if ends is None:
+        ends, _ = p2_edges(V)
+    lo, hi = V.unique_dofs().owned_range if is_dolfinx(V) else V.dofmap().ownership_range()
+    comm = V.mesh.comm if is_dolfinx(V) else V.mesh().mpi_comm()
+    vertex = ends[:, :1] < 0
+    return matrix_of_rows(np.hstack([ends, np.arange(lo, hi)[:, None]]),
+                          np.hstack([np.full(ends.shape, 0.5), np.where(vertex, 1.0, 0.0)]),
+                          comm)
 
 
 def _scalar_p1_p2(V, W):

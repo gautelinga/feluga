@@ -946,7 +946,7 @@ def write_ordered(path, name, rows, values, n, comm=None, mode="a", attrs=None):
         _store(h5, name, blocks, comm, attrs)
 
 
-def write_rows(h5, name, rows, values, n, comm=None, attrs=None, plans=None):
+def write_rows(h5, name, rows, values, n, comm=None, attrs=None, plans=None, append=False):
     """`write_ordered` into a file already open: `h5` opened by every rank under MPI-IO,
     by rank zero alone otherwise (None on the others), as `opened` gives it -- a writer
     that keeps its file open across many datasets (a time series). Collective.
@@ -954,11 +954,19 @@ def write_rows(h5, name, rows, values, n, comm=None, attrs=None, plans=None):
     `plans`: a dict kept beside `rows` by a caller writing the same rows again and again
     (a time series' nodes, every step), in which the routing of the rows to the ranks
     writing them is kept (`RowPlan`, by the row count and the chunk rows): a later write
-    then sends its values alone. `rows` must not change while the dict is kept."""
+    then sends its values alone. `rows` must not change while the dict is kept.
+
+    `append`: the n rows go after those already in dataset `name`, a growable one (its
+    first such write makes it), as the next block of a series of equal blocks: each
+    block starts on a chunk boundary, so the rows from its end to the next boundary stay
+    zero, and every block has the same n, row shape and dtype. Returns the row the block
+    starts at, on every rank (0 without `append`)."""
     from feluga.abort import aborting
+    if append and not n:
+        raise ValueError("{}: an appended block has rows".format(name))
     blocks = _blocks(getattr(h5, "filename", ""), name, rows, values, n, comm, plans)
     with aborting(comm):
-        _store(h5, name, blocks, comm, attrs)
+        return _store(h5, name, blocks, comm, attrs, append)
 
 
 class RowPlan:
@@ -1092,29 +1100,48 @@ def _blocks(path, name, rows, values, n, comm, plans=None):
     return n, shape, values.dtype, lo, block, step
 
 
-def _store(h5, name, blocks, comm, attrs):
-    """`_blocks`' blocks into dataset `name` of `h5` (as `write_rows` takes it)."""
+def _store(h5, name, blocks, comm, attrs, append=False):
+    """`_blocks`' blocks into dataset `name` of `h5` (as `write_rows` takes it); with
+    `append`, after the rows already there. Returns the row the blocks start at."""
     from feluga import compress
     n, shape, dtype, lo, block, step = blocks
     size = 1 if comm is None else comm.Get_size()
     opts = compress.options((n,) + shape)
 
     def create():
-        d = h5.create_dataset(name, shape=(n,) + shape, dtype=dtype, **opts)
+        """The dataset and the row this write starts at."""
+        if not append:
+            d = h5.create_dataset(name, shape=(n,) + shape, dtype=dtype, **opts)
+            start = 0
+        else:
+            padded = -(-n // step) * step               # whole chunks a block
+            if name in h5:
+                d = h5[name]
+                if (d.shape[1:] != shape or d.dtype != dtype or d.maxshape[0] is not None
+                        or d.chunks[0] != step or d.shape[0] % step):
+                    raise ValueError("{}: a block of {} rows {} {} does not follow the "
+                                     "dataset's {} {}".format(name, n, shape, dtype,
+                                                              d.shape, d.dtype))
+                start = d.shape[0]
+                d.resize(start + padded, axis=0)
+            else:
+                d = h5.create_dataset(name, shape=(padded,) + shape, dtype=dtype,
+                                      maxshape=(None,) + shape, **opts)
+                start = 0
         for k, v in (attrs or {}).items():
             d.attrs[k] = v
-        return d
+        return d, start
 
     if mpio(comm):
-        d = create()
+        d, start = create()
         if n:               # a zero-size dataset has no storage to write to
-            collective_write(d, lo, block)
-        return
+            collective_write(d, start + lo, block)
+        return start
     if size == 1:
-        d = create()
+        d, start = create()
         if n:
-            d[...] = block
-        return
+            d[start:start + n] = block
+        return start
     stored = compress.encode(block, step) if opts else []
     block = None
     if comm.Get_rank() != 0:
@@ -1122,16 +1149,18 @@ def _store(h5, name, blocks, comm, attrs):
         comm.send((lo, lengths), dest=0, tag=81)
         for i, j in _batches(lengths):
             comm.Send(np.frombuffer(b"".join(stored[i:j]), np.uint8), dest=0, tag=82)
-        return
-    d = create()
-    put(d, lo, stored, step)
+        return comm.bcast(None, root=0)
+    d, start = create()
+    put(d, start + lo, stored, step)
     for r in range(1, size):
         at, lengths = comm.recv(source=r, tag=81)
         for i, j in _batches(lengths):
             buf = np.empty(sum(lengths[i:j]), np.uint8)
             comm.Recv(buf, source=r, tag=82)
             ends = np.cumsum(lengths[i:j])
-            put(d, at + i * step, [buf[e - m:e] for e, m in zip(ends, lengths[i:j])], step)
+            put(d, start + at + i * step, [buf[e - m:e] for e, m in zip(ends, lengths[i:j])],
+                step)
+    return comm.bcast(start, root=0)
 
 
 #: the most bytes one message carries: MPI-3 counts are 32-bit, and an incompressible

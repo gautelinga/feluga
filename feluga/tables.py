@@ -228,10 +228,25 @@ def read_values(path, name, t):
     lo, hi = t.owned
     mine = t.dofs.reshape(-1).astype(np.int64)
     own = (mine >= lo) & (mine < hi)
+    # the file's cells must lay their dofs out as this mesh's do: then every cell holding a
+    # dof hands it the same value. A cell whose vertices come in another local order
+    # (another vertex numbering: a periodic mesh read before feluga numbered its face
+    # vertices in one order, periodic_partition.seam_ordered) hands it another node's, and
+    # the values would land on the wrong nodes
+    row, v = mine[own] - lo, vals[own]
     out = np.empty(hi - lo)
-    out[mine[own] - lo] = vals[own]
+    out[row] = v                    # one cell's value a dof; the others' must be the same
+    worst = np.max(np.abs(out[row] - v), initial=0.0)
+    scale = np.max(np.abs(vals), initial=0.0)
+    if agreed(comm, bool(worst > 1e-12 * scale)):
+        raise ValueError(
+            "{}:{}: its cells lay their dofs out otherwise than this mesh's (the vertices "
+            "numbered otherwise: written before feluga numbered a periodic mesh's face "
+            "vertices in one order -- then read the mesh with read_mesh_file(..., "
+            "renumber=False) -- or on another mesh): a dof takes values {:.3g} apart from "
+            "its cells; it is not read".format(path, name, worst))
     covered = np.zeros(hi - lo, dtype=bool)
-    covered[mine[own] - lo] = True
+    covered[row] = True
     if agreed(comm, not covered.all()):
         raise RuntimeError("{}:{}: some owned dofs are in none of this rank's cells".format(
             path, name))

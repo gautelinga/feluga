@@ -7,7 +7,8 @@
 On a box periodic in x and y, read from a mesh file whose rows are shuffled (so file order
 is not cell order), on one rank and three: the P1 -> P2 matrix from the dofmaps holds
 weights 1 and 1/2 exactly, its rows summing to 1, and equals dolfin's geometric transfer
-matrix to round-off; the cell-mean norm of a P1 and a P2 velocity (vector or three
+matrix to round-off; `p1_interpolant` on a mixed P2 space gives each component's P1
+interpolation, from `p2_edges`; the cell-mean norm of a P1 and a P2 velocity (vector or three
 scalars) is the assembled cell mean's norm, and a P3 one is refused; a linear field's
 recovered gradient is its gradient; a P1 field holding each vertex's file row is written
 as 0, 1, 2, ... (the file's vertex order) and reads back exactly. tests/test_p1_tools.py
@@ -59,6 +60,8 @@ def _check(r):
     """The checks every run of the worker passes, on either backend."""
     assert r["p1_to_p2"] <= 1e-14 * r["p1_to_p2_scale"], r
     assert r["p1_to_p2_exact"], r        # weights 1 and 1/2 exactly, rows summing to 1
+    assert r["p1_interpolant"] <= 1e-14 * r["p1_to_p2_scale"] < 1e-3 * r["p1_interpolant_moves"], r
+    assert r["p2_edges_first"] == 0.0 and r["p2_edges_vertices"] and r["p2_edges_p1_refused"], r
     assert r["cell_mean"] <= 1e-14, r
     assert r["cell_mean_p3_refused"], r
     assert r["recovery_linear"] <= 1e-12, r

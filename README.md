@@ -128,6 +128,7 @@ Each module's docstring has the details, the trade-offs and the measurements.
 |---|---|
 | `xdmf` | `XDMFFile2` (P2 kept, several fields on one grid); `grids` and `parse_xdmf` to find a series' arrays; `merge_series` to join a run and its restarts |
 | `xdmfread` | read compressed datasets fast, inflating chunks on a thread pool |
+| `vtkhdf` | Lagrange fields of degree 3 and up as VTKHDF series (`VTKHDFSeries`; XDMF has no cubic cells): nodes are the dofs, read back exactly (`read_dolfin`, `read_nodes`), ParaView shows the polynomial; the backends' `TimeSeriesFile` picks it for such fields |
 | `compress` | compressed datasets, the default everywhere |
 | `hdf5_rows` | rows of datasets read, written and exchanged between ranks, no rank holding the whole |
 | `dolfin_layout` | a Mesh or Function in the layout `dolfin.HDF5File` uses, compressed |
@@ -155,7 +156,7 @@ Each module's docstring has the details, the trade-offs and the measurements.
 |---|---|
 | `fast_assembly` | a form assembled every time step compiled once; constant matrices assembled once and shared |
 | `fast_bc` | `DirichletBC.apply` with the constrained dofs found once |
-| `fast_interpolation` | interpolation between Lagrange spaces as one sparse product built once; `p1_to_p2`, either backend |
+| `fast_interpolation` | interpolation between Lagrange spaces as one sparse product built once; `p1_to_p2`, `p1_interpolant` and `p2_edges`, either backend |
 | `couplings` | matrices that store only the blocks a form couples (a Stokes operator keeps under half of the mixed pattern) |
 
 ### Solvers
@@ -165,7 +166,7 @@ Each module's docstring has the details, the trade-offs and the measurements.
 | `ksp` | PETSc Krylov solvers from options under their own prefix, checked; `scoped` options; tuned BoomerAMG settings |
 | `saddle` | the block preconditioner of a Taylor-Hood Stokes system and its checked solve, either backend and layout |
 | `shared_amg` | one BoomerAMG for all velocity components of that preconditioner |
-| `nullspace` | the constants on a space, or on one component of a mixed space, as a null space |
+| `nullspace` | the constants on a space, on one component of a mixed space, or on a block of a PETSc system, as a null space |
 | `mixed` | a mixed Function's components through their collapsed spaces; vector Functions from scalars |
 
 ### Point values and gradients
@@ -200,6 +201,7 @@ What `backend.dolfinx` is built on; useful directly when writing plain DOLFINx c
 | `dolfinx.mixed` | a mixed Function's components through their collapsed spaces |
 | `dolfinx.checkpoint`, `dolfinx.mesh` | Functions and meshes in dolfin's HDF5 layout, each backend reading the other's |
 | `dolfinx.xdmf`, `dolfinx.xdmf_read` | XDMF series in `XDMFFile2`'s layout, written and read |
+| `dolfinx.vtkhdf` | `feluga.vtkhdf` series on DOLFINx: its warped (GLL) spaces carried onto equispaced ones exactly, both backends reading either's files |
 | `dolfinx.refine` | periodic Plaza refinement on DOLFINx |
 | `dolfinx.expression` | dolfin's C++ `Expression` for DOLFINx |
 | `dolfinx.boundary_markers`, `dolfinx.cells` | facet markers as on dolfin; a space's cells and dofs in dolfin's order |
